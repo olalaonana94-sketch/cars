@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Highway Rush</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;font-family:system-ui,sans-serif}
+  canvas{display:block}
+  div{position:fixed;left:0;right:0;text-align:center;color:#fff;font-weight:800;pointer-events:none;text-shadow:0 2px 4px #000}
+  #hud{top:calc(16px + env(safe-area-inset-top,0px));font-size:20px}
+  #msg{top:30%;font-size:26px;padding:0 16px}
+</style>
+</head>
+<body>
+<div id="hud"></div>
+<canvas id="map" width="240" height="240" style="position:fixed;right:8px;top:calc(56px + env(safe-area-inset-top,0px));width:110px;height:110px;background:#0007;border-radius:12px;pointer-events:none"></canvas>
+<div id="msg">Highway Rush<br>3 laps. Hold left or right to steer, both to brake</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/objects/Reflector.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/EffectComposer.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/RenderPass.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/ShaderPass.js"></script>
+<script>
+const hud = document.getElementById('hud'), msg = document.getElementById('msg');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#8fc7ee');
+scene.fog = new THREE.Fog('#c98a78', 40, 120);
+const camera = new THREE.PerspectiveCamera(70, 1, 0.1, 180);
+camera.position.set(0, 6, 10); camera.lookAt(0, 0, -5);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+document.body.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x446633, 0.35));
+const sun = new THREE.DirectionalLight(0xffc48a, 0.8);
+sun.position.set(-8, 15, 5); sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024); sun.shadow.radius = 4; sun.shadow.bias = -0.002;
+Object.assign(sun.shadow.camera, { left: -20, right: 20, top: 25, bottom: -25 });
+scene.add(sun);
+
+function add(geo, color, x, y, z, parent = scene, rough = 0.6) {
+  const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: 0.2 }));
+  m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; parent.add(m); return m;
+}
+const box = (w, h, d, ...a) => add(new THREE.BoxGeometry(w, h, d), ...a);
+
+// Procedural value noise that tiles seamlessly, layered in octaves
+const seed = Math.random() * 1000;
+const hash = (x, y) => { const n = Math.sin(x * 127.1 + y * 311.7 + seed) * 43758.5453; return n - Math.floor(n); };
+function noise(x, y, p) {
+  const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi;
+  const u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+  const h = (a, b) => hash(a % p, b % p);
+  const top = h(xi, yi) + (h(xi + 1, yi) - h(xi, yi)) * u;
+  const bot = h(xi, yi + 1) + (h(xi + 1, yi + 1) - h(xi, yi + 1)) * u;
+  return top + (bot - top) * v;
+}
+function fbm(x, y) {
+  let sum = 0, amp = 0.5, p = 4;
+  for (let i = 0; i < 5; i++) { sum += amp * noise(x * p, y * p, p); p *= 2; amp /= 2; }
+  return sum;
+}
+function noiseTex(rx, ry, color) {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d'), img = g.createImageData(256, 256);
+  for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) {
+    img.data.set([...color(fbm(x / 256, y / 256), hash(x, y)), 255], (y * 256 + x) * 4);
+  }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry);
+  t.anisotropy = 4;
+  return t;
+}
+// The circuit: a smooth closed curve
+const curve = new THREE.CatmullRomCurve3([[0,0],[0,-60],[20,-90],[60,-85],[75,-55],[50,-30],[70,0],[60,35],[25,45],[0,35]]
+  .map(([x, z]) => new THREE.Vector3(x, 0, z)), true);
+const L = curve.getLength(), LAPS = 3, rep = Math.round(L / 4.5);
+const at = d => { const u = ((d / L) % 1 + 1) % 1; return [curve.getPointAt(u), curve.getTangentAt(u)]; };
+const side = (d, lat) => { const [p, t] = at(d); return new THREE.Vector3(p.x - t.z * lat, 0, p.z + t.x * lat); };
+
+const grass = noiseTex(120, 120, (n, g) => [30 + n * 70 + g * 20, 80 + n * 100 + g * 30, 30 + n * 40]);
+const ground = box(600, 0.2, 600, '#ffffff', 0, -0.25, 0, scene, 1).material;
+ground.map = grass;
+
+const verts = [], uvs = [], idx = [], N = 500;
+for (let i = 0; i <= N; i++) {
+  for (const [lat, u] of [[-4.5, 0], [4.5, 1]]) {
+    const p = side(L * i / N, lat);
+    verts.push(p.x, -p.z, 0); uvs.push(u, i / N);
+  }
+  if (i < N) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 2, a + 1, a + 3); }
+}
+const ribbon = new THREE.BufferGeometry();
+ribbon.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+ribbon.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+ribbon.setIndex(idx); ribbon.computeVertexNormals();
+const asphalt = noiseTex(2, rep, (n, g) => { const v = 30 + n * 50 + g * 30; return [v, v + 2, v + 8]; });
+const wet = noiseTex(2, rep, n => { const v = 30 + 210 * Math.min(1, Math.max(0, (n - 0.4) * 5)); return [v, v, v]; });
+const roadMesh = add(ribbon, '#ffffff', 0, 0, 0, scene, 1), road = roadMesh.material;
+roadMesh.rotation.x = -Math.PI / 2;
+road.map = asphalt; road.roughnessMap = wet;
+// Normal maps: bumps worked out from a noise height field
+function normalTex(rx, ry, k) {
+  const h = [];
+  for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) h.push(fbm(x / 256, y / 256) + hash(x, y) * 0.12);
+  const at = (x, y) => h[((y + 256) % 256) * 256 + (x + 256) % 256];
+  {
+    const t = noiseTex(rx, ry, () => [128, 128, 255]), c = t.image.getContext('2d'), img = c.createImageData(256, 256);
+    for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) {
+      const v = new THREE.Vector3((at(x - 1, y) - at(x + 1, y)) * k, (at(x, y + 1) - at(x, y - 1)) * k, 1).normalize();
+      img.data.set([v.x * 127 + 128, v.y * 127 + 128, v.z * 127 + 128, 255], (y * 256 + x) * 4);
+    }
+    c.putImageData(img, 0, 0);
+    return t;
+  }
+}
+road.normalMap = normalTex(2, rep, 2.5);
+
+// HDRI-style sky that also lights the scene
+const sky = noiseTex(1, 1, () => [0, 0, 0]), sc = sky.image.getContext('2d'), si = sc.createImageData(256, 256);
+for (let j = 0; j < 256; j++) for (let i = 0; i < 256; i++) {
+  const x = i / 256, y = j / 256, el = Math.max(0, (0.5 - y) * 2), t = Math.pow(el, 0.5);
+  const cloud = Math.min(1, Math.max(0, fbm(x * 2, y * 6) - 0.45) * 4);
+  const d = Math.hypot((x - 0.25) * 2, y - 0.46), glow = Math.exp(-d * d * 1500) + Math.exp(-d * 15) * 0.4;
+  const c = y > 0.5 ? [80, 100, 60] : [240 - 200 * t, 150 - 80 * t, 120 + 20 * t].map(v => v + (255 - v) * cloud);
+  si.data.set([c[0] + 255 * glow, c[1] + 220 * glow, c[2] + 150 * glow, 255], (j * 256 + i) * 4);
+}
+sc.putImageData(si, 0, 0);
+sky.mapping = THREE.EquirectangularReflectionMapping;
+scene.background = sky;
+scene.environment = new THREE.PMREMGenerator(renderer).fromEquirectangular(sky).texture;
+
+// Planar reflection, strongest in the wet patches
+const mirror = new THREE.Reflector(ribbon, {
+  textureWidth: 512, textureHeight: 1024,
+  shader: {
+    uniforms: { color: { value: null }, tDiffuse: { value: null }, textureMatrix: { value: null }, mask: { value: null }, rep: { value: 1 } },
+    vertexShader: `uniform mat4 textureMatrix; varying vec4 p; varying vec2 v;
+      void main() { p = textureMatrix * vec4(position, 1.0); v = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `uniform sampler2D tDiffuse, mask; uniform float rep; varying vec4 p; varying vec2 v;
+      void main() {
+        float r = texture2D(mask, v * vec2(2.0, rep)).g;
+        gl_FragColor = vec4(texture2DProj(tDiffuse, p).rgb, 0.05 + 0.5 * (1.0 - smoothstep(0.15, 0.8, r)));
+      }`
+  }
+});
+mirror.material.uniforms.mask.value = wet; mirror.material.uniforms.rep.value = rep;
+mirror.material.transparent = true; mirror.material.depthWrite = false;
+mirror.rotation.x = -Math.PI / 2; mirror.position.y = 0.01;
+scene.add(mirror);
+
+// Ambient occlusion: soft contact shading under cars and trees
+const ac = document.createElement('canvas'); ac.width = ac.height = 64;
+const ag = ac.getContext('2d'), grad = ag.createRadialGradient(32, 32, 0, 32, 32, 32);
+grad.addColorStop(0, 'rgba(0,0,0,0.75)'); grad.addColorStop(1, 'rgba(0,0,0,0)');
+ag.fillStyle = grad; ag.fillRect(0, 0, 64, 64);
+const aoMat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(ac), transparent: true, depthWrite: false });
+function contact(w, d, parent) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), aoMat);
+  m.rotation.x = -Math.PI / 2; m.position.y = 0.025; parent.add(m);
+}
+
+// Subsurface scattering (imitated): light glowing through leaves
+function leafGlow(shader) {
+  shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+    float rim = pow(1.0 - saturate(dot(geometry.normal, geometry.viewDir)), 2.0);
+    reflectedLight.indirectDiffuse += vec3(0.25, 0.4, 0.04) * (0.1 + rim * 0.7);`);
+}
+function car(color) {
+  const g = new THREE.Group();
+  box(1.6, 0.45, 3, color, 0, 0.55, 0, g, 0.25);
+  box(1.3, 0.45, 1.4, '#1c2a3a', 0, 1, 0.2, g, 0.1);
+  box(1.35, 0.1, 1, color, 0, 1.27, 0.25, g, 0.25);
+  for (const x of [-0.8, 0.8]) for (const z of [-1, 1]) add(new THREE.CylinderGeometry(0.38, 0.38, 0.3, 16), '#111111', x, 0.38, z, g).rotation.z = Math.PI / 2;
+  for (const x of [-0.5, 0.5]) box(0.3, 0.12, 0.05, '#ff2a1a', x, 0.62, 1.52, g);
+  contact(2.8, 4.2, g);
+  scene.add(g); return g;
+}
+const fc = document.createElement('canvas'); fc.width = 4; fc.height = 64;
+const fg = fc.getContext('2d'), fl = fg.createLinearGradient(0, 0, 0, 64);
+fl.addColorStop(0, '#fff'); fl.addColorStop(1, '#000');
+fg.fillStyle = fl; fg.fillRect(0, 0, 4, 64);
+const fade = new THREE.CanvasTexture(fc);
+function beam(top, bottom, len, color, opacity, parent) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(top, bottom, len, 20, 1, true),
+    new THREE.MeshBasicMaterial({ map: fade, color, opacity, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }));
+  parent.add(m); return m;
+}
+
+// Kerbs, trees, lamps and the start line
+const kerbs = new THREE.InstancedMesh(new THREE.BoxGeometry(0.4, 0.15, L / 100), new THREE.MeshStandardMaterial(), 200);
+const dummy = new THREE.Object3D();
+for (let i = 0; i < 200; i++) {
+  const d = L * Math.floor(i / 2) / 100, [, t] = at(d);
+  dummy.position.copy(side(d, i % 2 ? 4.7 : -4.7)).setY(0.05);
+  dummy.rotation.y = Math.atan2(t.x, t.z); dummy.updateMatrix();
+  kerbs.setMatrixAt(i, dummy.matrix);
+  kerbs.setColorAt(i, new THREE.Color(Math.floor(i / 2) % 2 ? '#e03c31' : '#ffffff'));
+}
+scene.add(kerbs);
+const samples = curve.getSpacedPoints(150);
+const clear = p => samples.every(q => q.distanceTo(p) > 7);
+for (let d = 0; d < L; d += 7) for (const s of [-1, 1]) {
+  const p = side(d, s * (8 + Math.random() * 4));
+  if (!clear(p)) continue;
+  const tree = new THREE.Group();
+  add(new THREE.CylinderGeometry(0.2, 0.3, 1.2, 8), '#6b4a2b', 0, 0.6, 0, tree);
+  add(new THREE.ConeGeometry(1.2, 2.8, 8), '#2e6b34', 0, 2.4, 0, tree).material.onBeforeCompile = leafGlow;
+  contact(3, 3, tree); tree.position.copy(p); scene.add(tree);
+}
+for (let d = 15; d < L; d += 40) {
+  const lamp = new THREE.Group(), [, t] = at(d);
+  lamp.position.copy(side(d, -5.4)); lamp.rotation.y = Math.atan2(-t.x, -t.z);
+  box(0.15, 5, 0.15, '#333844', 0, 2.5, 0, lamp);
+  box(1.4, 0.15, 0.3, '#333844', 0.7, 5, 0, lamp);
+  beam(0.2, 2.2, 5, '#ffd28a', 0.3, lamp).position.set(1.3, 2.5, 0);
+  scene.add(lamp);
+}
+for (let i = 0; i < 18; i++) for (let j = 0; j < 2; j++) {
+  const p = side(j * 0.5, -4.25 + i * 0.5);
+  box(0.5, 0.02, 0.5, (i + j) % 2 ? '#111111' : '#ffffff', p.x, 0.03, p.z).rotation.y = Math.atan2(at(0)[1].x, at(0)[1].z);
+}
+
+const player = car('#e5261f');
+for (const x of [-0.5, 0.5]) {
+  const b = beam(0.08, 0.9, 6, '#fff1c4', 0.22, player);
+  b.rotation.x = Math.PI / 2; b.position.set(x, 0.6, -4.5);
+}
+const rivals = ['#2563c9', '#f2b51d', '#eeeeee', '#1f9d77'].map(car);
+scene.add(sun.target);
+// Particles: tyre spray and crash sparks
+const COUNT = 300, pos = new Float32Array(COUNT * 3), col = new Float32Array(COUNT * 3);
+const parts = Array.from({ length: COUNT }, () => ({ v: [0, 0, 0], life: 0, c: [0, 0, 0] }));
+const pg = new THREE.BufferGeometry();
+pg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+pg.setAttribute('color', new THREE.BufferAttribute(col, 3));
+const points = new THREE.Points(pg, new THREE.PointsMaterial({ size: 0.16, vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+points.frustumCulled = false; scene.add(points);
+let next = 0;
+function emit(x, y, z, v, life, c) {
+  const i = next++ % COUNT;
+  pos.set([x, y, z], i * 3); Object.assign(parts[i], { v, life, c });
+}
+function particles(dt) {
+  parts.forEach((p, i) => {
+    p.life -= dt; p.v[1] -= 6 * dt;
+    const k = Math.max(0, Math.min(1, p.life * 2));
+    for (let a = 0; a < 3; a++) { pos[i * 3 + a] += p.v[a] * dt; col[i * 3 + a] = p.c[a] * k; }
+  });
+  pg.attributes.position.needsUpdate = pg.attributes.color.needsUpdate = true;
+}
+
+// Radial motion blur that grows with speed and keeps your car sharp
+const composer = new THREE.EffectComposer(renderer);
+composer.addPass(new THREE.RenderPass(scene, camera));
+const blur = new THREE.ShaderPass({
+  uniforms: { tDiffuse: { value: null }, amount: { value: 0 } },
+  vertexShader: `varying vec2 v; void main() { v = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float amount; varying vec2 v;
+    void main() {
+      vec2 dir = (vec2(0.5, 0.7) - v) * amount * smoothstep(0.12, 0.4, distance(v, vec2(0.5, 0.35)));
+      vec4 c = vec4(0.0);
+      for (int i = 0; i < 10; i++) c += texture2D(tDiffuse, v + dir * float(i) / 10.0);
+      gl_FragColor = c / 10.0;
+    }`
+});
+composer.addPass(blur);
+
+let state = 'start', me, others, speed, time, overAt = 0, last = 0;
+const touches = new Map(), keys = {};
+function place(mesh, c, turn = 0) {
+  const [, t] = at(c.d);
+  mesh.position.copy(side(c.d, c.lat));
+  mesh.rotation.y = Math.atan2(-t.x, -t.z) + turn;
+}
+function reset() {
+  me = { d: -6, lat: -2 }; speed = 0; time = 0;
+  others = rivals.map((m, i) => ({ d: -1 + i * 3, lat: i % 2 ? -2 : 2, v: 24 + i * 1.6 }));
+  place(player, me); others.forEach((c, i) => place(rivals[i], c));
+}
+function press() {
+  if (state !== 'play' && performance.now() - overAt > 1000) { reset(); state = 'play'; msg.textContent = ''; }
+}
+const rank = () => 1 + others.filter(c => c.d > me.d).length;
+function update(dt) {
+  time += dt;
+  const sides = [...touches.values()];
+  const l = keys.ArrowLeft || sides.includes(-1), r = keys.ArrowRight || sides.includes(1);
+  const steer = (r ? 1 : 0) - (l ? 1 : 0), brake = keys.ArrowDown || (l && r);
+  const top = Math.abs(me.lat) > 4.5 ? 14 : 34;
+  speed = brake ? Math.max(8, speed - 30 * dt) : speed < top ? Math.min(top, speed + 10 * dt) : Math.max(top, speed - 30 * dt);
+  const [, a] = at(me.d), [, b] = at(me.d + 3);
+  const bend = Math.atan2(a.z * b.x - a.x * b.z, a.x * b.x + a.z * b.z) / 3;
+  me.d += speed * dt;
+  me.lat = THREE.MathUtils.clamp(me.lat + (steer * 9 + bend * speed * speed * 0.1) * dt, -7, 7);
+  place(player, me, -steer * 0.15);
+  others.forEach((c, i) => {
+    c.d += c.v * Math.min(1, time / 3) * dt; place(rivals[i], c);
+    if (rivals[i].position.distanceTo(player.position) < 2) {
+      speed = Math.min(speed, c.v * 0.7); me.lat += me.lat > c.lat ? 0.3 : -0.3;
+      emit(player.position.x, 0.8, player.position.z, [Math.random() * 6 - 3, 3, Math.random() * 6 - 3], 0.6, [1, 0.6, 0.15]);
+    }
+  });
+  for (const x of [-0.8, 0.8]) {
+    const p = side(me.d - 1.3, me.lat + x);
+    emit(p.x, 0.2, p.z, [Math.random() - 0.5, Math.random() * 1.5, Math.random() - 0.5], 0.4, [0.35, 0.4, 0.5]);
+  }
+  if (me.d >= L * LAPS) {
+    state = 'over'; overAt = performance.now(); touches.clear();
+    msg.textContent = 'Finished P' + rank() + ' in ' + time.toFixed(1) + ' s. Tap to race again';
+  }
+}
+const map = document.getElementById('map').getContext('2d');
+function drawMap() {
+  const dot = (p, color, r) => { map.fillStyle = color; map.beginPath(); map.arc(45 + p.x * 1.9, 150 + p.z * 1.4, r, 0, 7); map.fill(); };
+  map.clearRect(0, 0, 240, 240);
+  for (const p of samples) dot(p, '#999', 4);
+  dot(at(0)[0], '#fff', 8);
+  rivals.forEach(m => dot(m.position, '#4aa3ff', 7));
+  dot(player.position, '#ff3b30', 9);
+}
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 0.033); last = now;
+  if (state === 'play') update(dt);
+  particles(dt); drawMap();
+  const [, t] = at(me.d);
+  camera.position.copy(player.position).addScaledVector(t, -7).setY(5);
+  camera.lookAt(player.position.x + t.x * 6, 0, player.position.z + t.z * 6);
+  sun.position.set(player.position.x - 10, 12, player.position.z - 4); sun.target.position.copy(player.position);
+  hud.textContent = 'Lap ' + Math.min(LAPS, Math.max(1, Math.floor(me.d / L) + 1)) + '/' + LAPS + '   P' + rank() + '   ' + Math.round(speed * 5) + ' km/h';
+  blur.uniforms.amount.value = state === 'play' ? speed * 0.0016 : 0;
+  composer.render();
+  requestAnimationFrame(loop);
+}
+function resize() {
+  renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+}
+addEventListener('pointerdown', e => { press(); touches.set(e.pointerId, e.clientX < innerWidth / 2 ? -1 : 1); });
+for (const type of ['pointerup', 'pointercancel']) addEventListener(type, e => touches.delete(e.pointerId));
+addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'Space') press(); });
+addEventListener('keyup', e => keys[e.code] = false);
+addEventListener('resize', resize);
+reset(); resize();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
