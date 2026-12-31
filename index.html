@@ -11,7 +11,7 @@
   div{position:fixed;left:0;right:0;text-align:center;color:#fff;font-weight:800;pointer-events:none;text-shadow:0 2px 4px #000}
   #hud{white-space:pre-wrap;padding:0 8px;top:calc(16px + env(safe-area-inset-top,0px));font-size:20px}
   #msg{top:30%;font-size:26px;padding:0 16px}
-  #garageBtn{position:fixed;left:8px;top:calc(56px + env(safe-area-inset-top,0px))}
+  #garageBtn{position:fixed;z-index:6;left:12px;bottom:calc(56px + env(safe-area-inset-bottom,0px))}
   #garage{display:none;position:fixed;inset:0;background:#000d;flex-direction:column;justify-content:center;gap:12px;padding:24px;text-align:center;color:#fff;font-weight:800}
   button{font:800 17px system-ui;padding:14px;border:0;border-radius:12px;background:#ffd23f;color:#111}
   button:disabled{background:#777}
@@ -20,12 +20,19 @@
   @keyframes boo{from{transform:scale(.2)}to{transform:scale(1)}}
   #wheel{position:fixed;left:calc(50% - 80px);bottom:calc(12px + env(safe-area-inset-bottom,0px));width:160px;height:160px;touch-action:none;opacity:.9}
   #brake{position:fixed;right:12px;bottom:calc(56px + env(safe-area-inset-bottom,0px));width:72px;height:72px;border-radius:50%;background:#c8202ccc;color:#fff;font-size:14px;padding:0;touch-action:none}
+  #msg{display:none}
+  #menu{position:fixed;left:14px;right:14px;top:calc(50px + env(safe-area-inset-top,0px));max-height:calc(100% - 70px);overflow:auto;z-index:5;background:#10131cf2;color:#fff;border-radius:18px;padding:16px;text-align:center}
+  #menu[hidden]{display:none}
+  #menu h1{margin:0 0 6px;font-size:26px} #menu p{margin:6px 0;font-size:14px;line-height:1.4}
+  #menu button{display:flex;justify-content:space-between;width:100%;margin-top:8px}
+  #garage{z-index:10;overflow:auto}
 </style>
 </head>
 <body>
 <div id="hud"></div>
 <button id="garageBtn">Garage</button>
 <section id="garage"></section>
+<section id="menu"></section>
 <svg id="wheel" viewBox="-50 -50 100 100" aria-label="Steering wheel">
   <circle r="42" fill="#0004" stroke="#15171b" stroke-width="11"/>
   <circle r="47" fill="none" stroke="#ddd" stroke-width="1.5"/>
@@ -50,7 +57,7 @@ const hud = document.getElementById('hud'), msg = document.getElementById('msg')
 let coins = 0, unlocked = false;
 try { coins = +localStorage.getItem('mait') || 0; } catch (e) {}
 const LEVEL = Math.floor(coins / 1000), STAGE = LEVEL % 3;
-const SIZE = [2, 2.3, 2.6][STAGE];
+const SIZE = [3, 3.4, 3.8][STAGE];
 const theme = [
   { fog: '#c98a78', ground: [50, 125, 45], peaks: ['#56657f', '#8d7a96'], grass: ['#5f9e3a', '#77b344', '#4d8a34', '#94b84c'], leaf: '#16240c' },
   { fog: '#d9a97a', ground: [185, 140, 85], peaks: ['#96603f', '#c08a62'], grass: ['#a89a4c', '#c2a45c', '#8d8a48', '#b98d52'], leaf: '#3a2a06' },
@@ -350,7 +357,7 @@ foliage.setAttribute('uv', new THREE.Float32BufferAttribute(fu, 2));
 const leafMat = new THREE.MeshStandardMaterial({ map: leafTex, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.8, emissive: theme.leaf });
 leafMat.onBeforeCompile = leafGlow;
 const spots = [];
-for (let d = 0; d < L; d += 6) for (const k of [-1, 1]) {
+for (let d = 0; d < L; d += 9) for (const k of [-1, 1]) {
   const p = side(d, k * (11.5 + Math.random() * 7));
   if (clear(p) && !(k > 0 && (d < 30 || d > L - 20))) spots.push(p);
 }
@@ -457,22 +464,24 @@ for (const x of [-0.5, 0.5]) {
 const rivals = ['#2563c9', '#f2b51d', '#c8202c'].map(car);
 scene.add(sun.target);
 const islands = [];
-new THREE.GLTFLoader().load('island.glb', gltf => {
-  const model = gltf.scene;
-  const box3 = new THREE.Box3().setFromObject(model), size = box3.getSize(new THREE.Vector3()), mid = box3.getCenter(new THREE.Vector3());
-  model.position.sub(mid);
-  model.traverse(o => { if (o.isMesh) { o.material.fog = false; o.material.emissive.set('#ffffff'); o.material.emissiveMap = o.material.map; o.material.emissiveIntensity = 0.25; } });
-  for (const [x, y, z, width] of [[-5 * SIZE, 30, -140 * SIZE, 90], [38 * SIZE, 24, -22 * SIZE, 34]]) {
-    const island = new THREE.Group(); island.add(model.clone());
+function addIsland(file, x, y, z, width) {
+  new THREE.GLTFLoader().load(file, gltf => {
+    const model = gltf.scene;
+    const box3 = new THREE.Box3().setFromObject(model), size = box3.getSize(new THREE.Vector3()), mid = box3.getCenter(new THREE.Vector3());
+    model.position.sub(mid);
+    model.traverse(o => { if (o.isMesh) { o.material.fog = false; o.material.emissive.set('#ffffff'); o.material.emissiveMap = o.material.map; o.material.emissiveIntensity = 0.55; } });
+    const island = new THREE.Group(); island.add(model);
     island.scale.setScalar(width / Math.max(size.x, size.z));
     island.position.set(x, y, z); island.userData.y = y;
     scene.add(island); islands.push(island);
-  }
-}, undefined, () => {});
+  }, undefined, () => {});
+}
+addIsland('island.glb', -5 * SIZE, 34, -140 * SIZE, 90);
+addIsland('island2.glb', 38 * SIZE, 30, -22 * SIZE, 36);
 
 // Realistic cars: if car.glb is in the repository, it replaces the built-in cars
 const TURN_MODEL = Math.PI;   // use 0 if your model drives backwards
-new THREE.GLTFLoader().load(['car.glb', 'car2.glb', 'car3.glb', 'car4.glb'][CAR], gltf => {
+new THREE.GLTFLoader().load(['car.glb', 'car2.glb', 'car3.glb', 'car4.glb', 'car5.glb', 'car6.glb'][CAR], gltf => {
   const model = gltf.scene;
   model.rotation.y = TURN_MODEL;
   const size = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
@@ -561,7 +570,7 @@ function place(mesh, c, turn = 0) {
 }
 function reset() {
   me = { d: -6, lat: -2, turn: 0 }; speed = 0; time = 0; boost = 0; turbos.forEach(t => t.wait = 0);
-  others = rivals.map((m, i) => ({ d: -1 + i * 3, lat: i % 2 ? -2 : 2, v: 24 + i * 1.6 }));
+  others = rivals.map((m, i) => ({ d: -1 + i * 3, lat: i % 2 ? -2 : 2, v: difficulty.speed + i * 1.5 }));
   place(player, me); others.forEach((c, i) => place(rivals[i], c));
 }
 // Easter egg: finish last and the photo jumps out with a scream
@@ -613,10 +622,34 @@ function updateTurbos(dt) {
     emit(p.x, 0.6, p.z, [Math.random() - 0.5, 1 + Math.random(), Math.random() - 0.5], 0.35, [1, 0.45, 0.1]);
   }
 }
+const LEVELS = [
+  { name: 'Easy', prize: 50, speed: 20 }, { name: 'Medium', prize: 100, speed: 25 },
+  { name: 'Hard', prize: 200, speed: 29 }, { name: 'MAIT', prize: 500, speed: 32.5 }
+];
+let difficulty = LEVELS[0];
+const menu = document.getElementById('menu');
+menu.addEventListener('pointerdown', e => e.stopPropagation());
+function showMenu(result) {
+  const map = ['Green Valley', 'Desert Run', 'Snow Peak'][STAGE];
+  menu.innerHTML = '<h1>Highway Rush</h1>'
+    + (result ? '<p><b>' + result + '</b></p>' : '')
+    + '<p>Map: <b>' + map + '</b> · ' + LAPS + ' laps · 4 cars<br>Balance: <b>' + (coins - spent) + ' MAIT</b> · New map in ' + (1000 - coins % 1000) + ' MAIT</p>'
+    + '<p>Turn the wheel to steer and hold BRAKE for corners. Blue pads give turbo. Only 1st place earns MAIT, and new cars are in the Garage.</p>';
+  const button = (left, right, tap) => {
+    const b = document.createElement('button'), a = document.createElement('span'), c = document.createElement('span');
+    a.textContent = left; c.textContent = right; b.append(a, c); b.onclick = tap; menu.appendChild(b);
+  };
+  if (unlocked) button('Drive the new map', '➜', () => location.reload());
+  else LEVELS.forEach(l => button(l.name, 'win ' + l.prize + ' MAIT', () => {
+    difficulty = l; unlockSound(); reset(); state = 'play';
+    menu.hidden = true; garageBtn.hidden = true;
+  }));
+  menu.hidden = false;
+}
 function press() {
   if (state !== 'play' && performance.now() - overAt > 1000) {
-    if (unlocked) return location.reload();
-    garageBtn.hidden = true; reset(); state = 'play'; msg.textContent = ''; }
+    return;   // races start from the menu card
+  }
 }
 const rank = () => 1 + others.filter(c => c.d > me.d).length;
 function update(dt) {
@@ -659,13 +692,13 @@ function update(dt) {
     const won = rank() === 1;
     if (rank() === 4) jumpScare();
     if (won) {
-      coins += 500;
+      coins += difficulty.prize;
       try { localStorage.setItem('mait', coins); } catch (e) {}
       unlocked = Math.floor(coins / 1000) > LEVEL;
     }
-    msg.textContent = unlocked ? 'You won 500 MAIT! New map unlocked. Tap to drive it'
-      : won ? 'You won 500 MAIT! Tap to race again'
-      : 'Finished P' + rank() + '. Win to earn MAIT. Tap to retry';
+    showMenu(unlocked ? 'You won ' + difficulty.prize + ' MAIT and unlocked a new map!'
+      : won ? 'You won ' + difficulty.prize + ' MAIT on ' + difficulty.name + '!'
+      : 'You finished P' + rank() + ' on ' + difficulty.name + '. Come 1st to earn MAIT.');
   }
 }
 const map = document.getElementById('map').getContext('2d');
@@ -733,7 +766,7 @@ brakeBtn.addEventListener('pointerdown', e => { press(); braking = true; brakeBt
 addEventListener('pointerdown', press);
 addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'Space') press(); });
 addEventListener('keyup', e => keys[e.code] = false);
-const CARS = ['Fast Charger', 'Hyper GT', 'Mister Beef', 'Classic Roadster'], PRICE = 1000;
+const CARS = ['Fast Charger', 'Hyper GT', 'Mister Beef', 'Classic Roadster', 'Go Kart', 'Bolide F1'], PRICE = 1000;
 const garage = document.getElementById('garage'), garageBtn = document.getElementById('garageBtn');
 function showGarage() {
   garage.replaceChildren('Your balance: ' + (coins - spent) + ' MAIT');
@@ -757,6 +790,7 @@ function showGarage() {
   garage.style.display = 'flex';
 }
 garageBtn.onclick = showGarage;
+showMenu();
 // taps on the garage must not start the race
 for (const el of [garage, garageBtn]) el.addEventListener('pointerdown', e => e.stopPropagation());
 addEventListener('resize', resize);
