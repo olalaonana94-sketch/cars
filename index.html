@@ -9,14 +9,14 @@
   html,body{background:#2b2d33;margin:0;height:100%;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;font-family:system-ui,sans-serif}
   canvas{display:block}
   div{position:fixed;left:0;right:0;text-align:center;color:#fff;font-weight:800;pointer-events:none;text-shadow:0 2px 4px #000}
-  #hud{top:calc(16px + env(safe-area-inset-top,0px));font-size:20px}
+  #hud{white-space:pre-wrap;padding:0 8px;top:calc(16px + env(safe-area-inset-top,0px));font-size:20px}
   #msg{top:30%;font-size:26px;padding:0 16px}
 </style>
 </head>
 <body>
 <div id="hud"></div>
 <canvas id="map" width="240" height="240" style="position:fixed;right:8px;top:calc(56px + env(safe-area-inset-top,0px));width:110px;height:110px;background:#0007;border-radius:12px;pointer-events:none"></canvas>
-<div id="msg">Highway Rush<br>3 laps. Hold left or right to steer, both to brake</div>
+<div id="msg">Highway Rush<br>Win to earn MAIT. Drag or hold a side to steer, two thumbs to brake</div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/objects/Reflector.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
@@ -26,9 +26,18 @@
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/ShaderPass.js"></script>
 <script>
 const hud = document.getElementById('hud'), msg = document.getElementById('msg');
+// MAIT coins are saved on this device. Every 1000 unlocks the next car and map.
+let coins = 0, unlocked = false;
+try { coins = +localStorage.getItem('mait') || 0; } catch (e) {}
+const LEVEL = Math.floor(coins / 1000), STAGE = LEVEL % 3;
+const theme = [
+  { fog: '#c98a78', ground: [50, 125, 45], peaks: ['#56657f', '#8d7a96'], grass: ['#5f9e3a', '#77b344', '#4d8a34', '#94b84c'], leaf: '#16240c' },
+  { fog: '#d9a97a', ground: [185, 140, 85], peaks: ['#96603f', '#c08a62'], grass: ['#a89a4c', '#c2a45c', '#8d8a48', '#b98d52'], leaf: '#3a2a06' },
+  { fog: '#c3d1e4', ground: [200, 212, 225], peaks: ['#8398b6', '#bccbe0'], grass: ['#dfe8f2', '#c2d3e2', '#ffffff', '#a9bdcf'], leaf: '#6f8290' }
+][STAGE];
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#8fc7ee');
-scene.fog = new THREE.Fog('#c98a78', 40, 120);
+scene.fog = new THREE.Fog(theme.fog, 40, 120);
 const camera = new THREE.PerspectiveCamera(70, 1, 0.1, 360);
 camera.position.set(0, 6, 10); camera.lookAt(0, 0, -5);
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -78,13 +87,17 @@ function noiseTex(rx, ry, color) {
   return t;
 }
 // The circuit: a smooth closed curve
-const curve = new THREE.CatmullRomCurve3([[0,0],[0,-60],[20,-90],[60,-85],[75,-55],[50,-30],[70,0],[60,35],[25,45],[0,35]]
-  .map(([x, z]) => new THREE.Vector3(x, 0, z)), true);
+const TRACKS = [
+  [[0,0],[0,-60],[20,-90],[60,-85],[75,-55],[50,-30],[70,0],[60,35],[25,45],[0,35]],
+  [[0,0],[0,-70],[30,-95],[45,-65],[75,-80],[80,-30],[45,-15],[75,20],[40,45],[5,30]],
+  [[0,0],[0,-55],[-10,-85],[30,-95],[70,-70],[50,-45],[72,-15],[65,30],[35,25],[15,45]]
+];
+const curve = new THREE.CatmullRomCurve3(TRACKS[STAGE].map(([x, z]) => new THREE.Vector3(x, 0, z)), true);
 const L = curve.getLength(), LAPS = 3, rep = Math.round(L / 4.5);
 const at = d => { const u = ((d / L) % 1 + 1) % 1; return [curve.getPointAt(u), curve.getTangentAt(u)]; };
 const side = (d, lat) => { const [p, t] = at(d); return new THREE.Vector3(p.x - t.z * lat, 0, p.z + t.x * lat); };
 
-const grass = noiseTex(120, 120, (n, g) => [30 + n * 70 + g * 20, 80 + n * 100 + g * 30, 30 + n * 40]);
+const grass = noiseTex(120, 120, (n, g) => theme.ground.map(v => v * (0.6 + n * 0.7 + g * 0.15)));
 const ground = box(600, 0.2, 600, '#ffffff', 0, -0.25, 0, scene, 1).material;
 ground.map = grass;
 
@@ -306,7 +319,7 @@ for (let i = 0; i < 70; i++) {
 foliage.setAttribute('position', new THREE.Float32BufferAttribute(fp, 3));
 foliage.setAttribute('normal', new THREE.Float32BufferAttribute(fn, 3));
 foliage.setAttribute('uv', new THREE.Float32BufferAttribute(fu, 2));
-const leafMat = new THREE.MeshStandardMaterial({ map: leafTex, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.8, emissive: '#16240c' });
+const leafMat = new THREE.MeshStandardMaterial({ map: leafTex, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.8, emissive: theme.leaf });
 leafMat.onBeforeCompile = leafGlow;
 const spots = [];
 for (let d = 0; d < L; d += 6) for (const k of [-1, 1]) {
@@ -354,7 +367,7 @@ function scatter(count, geo, color, lift, min, max, colors, shadow) {
   }
 }
 const tuft = new THREE.ConeGeometry(0.16, 0.5, 4, 1, true);
-scatter(3000, tuft, '#ffffff', 0.25, 0.5, 1.3, ['#5f9e3a', '#77b344', '#4d8a34', '#94b84c']);
+scatter(3000, tuft, '#ffffff', 0.25, 0.5, 1.3, theme.grass);
 scatter(900, new THREE.IcosahedronGeometry(0.1, 0), '#ffffff', 1.5, 0.7, 1.4, ['#ffffff', '#ffd83d', '#ff5d8f', '#b46cff', '#ff7a33']);
 scatter(160, clump, '#ffffff', 0.6, 0.35, 0.8, ['#3f7a30', '#598f36', '#2f6330'], true);
 scatter(90, new THREE.DodecahedronGeometry(0.6), '#8b8f96', 0.25, 0.3, 1.1, null, true);
@@ -385,7 +398,7 @@ box(5, 0.15, 15, '#c43d32', 1.8, 4.4, 0, stand);
 for (const z of [-7, 7]) box(0.15, 4.4, 0.15, '#444a55', 3.8, 2.2, z, stand);
 
 // Rolling mountain ridges all around
-[[135, 16, '#56657f'], [165, 30, '#8d7a96']].forEach(([radius, tall, color], n) => {
+[[135, 16, theme.peaks[0]], [165, 30, theme.peaks[1]]].forEach(([radius, tall, color], n) => {
   const geo = new THREE.CylinderGeometry(radius, radius, 1, 160, 1, true), v = geo.attributes.position;
   for (let i = 0; i < v.count; i++) {
     const a = Math.atan2(v.getZ(i), v.getX(i));
@@ -415,10 +428,23 @@ for (const x of [-0.5, 0.5]) {
 }
 const rivals = ['#2563c9', '#f2b51d', '#c8202c', '#1f9d77'].map(car);
 scene.add(sun.target);
+const islands = [];
+new THREE.GLTFLoader().load('island.glb', gltf => {
+  const model = gltf.scene;
+  const box3 = new THREE.Box3().setFromObject(model), size = box3.getSize(new THREE.Vector3()), mid = box3.getCenter(new THREE.Vector3());
+  model.position.sub(mid);
+  model.traverse(o => { if (o.isMesh) { o.material.fog = false; o.material.emissive.set('#ffffff'); o.material.emissiveMap = o.material.map; o.material.emissiveIntensity = 0.25; } });
+  for (const [x, y, z, width] of [[-5, 20, -140, 46], [38, 19, -22, 20]]) {
+    const island = new THREE.Group(); island.add(model.clone());
+    island.scale.setScalar(width / Math.max(size.x, size.z));
+    island.position.set(x, y, z); island.userData.y = y;
+    scene.add(island); islands.push(island);
+  }
+}, undefined, () => {});
 
 // Realistic cars: if car.glb is in the repository, it replaces the built-in cars
 const TURN_MODEL = Math.PI;   // use 0 if your model drives backwards
-new THREE.GLTFLoader().load('car.glb', gltf => {
+new THREE.GLTFLoader().load(['car.glb', 'car2.glb', 'car3.glb'][STAGE], gltf => {
   const model = gltf.scene;
   model.rotation.y = TURN_MODEL;
   const size = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
@@ -441,7 +467,7 @@ new THREE.GLTFLoader().load('car.glb', gltf => {
         const old = o.material.map, img = old.image, w = img.width / 14, h = img.height * 0.47;
         const canvas = document.createElement('canvas'); canvas.width = img.width; canvas.height = img.height;
         const g2 = canvas.getContext('2d'); g2.drawImage(img, 0, 0);
-        g2.drawImage(img, paints[n] * w + 4, 0, w - 8, h, 6 * w, 0, w, h);
+        g2.drawImage(img, paints[n] * w + 4, 0, w - 8, h, [6, 4, 2][STAGE] * w, 0, w, h);
         const map = new THREE.CanvasTexture(canvas); map.flipY = false;
         paint = o.material.clone();
         Object.assign(paint, { map, roughness: 0.3, metalness: 0.35 });
@@ -506,23 +532,27 @@ function reset() {
   place(player, me); others.forEach((c, i) => place(rivals[i], c));
 }
 function press() {
-  if (state !== 'play' && performance.now() - overAt > 1000) { reset(); state = 'play'; msg.textContent = ''; }
+  if (state !== 'play' && performance.now() - overAt > 1000) {
+    if (unlocked) return location.reload(); reset(); state = 'play'; msg.textContent = ''; }
 }
 const rank = () => 1 + others.filter(c => c.d > me.d).length;
 function update(dt) {
   time += dt;
-  const sides = [...touches.values()];
+  const held = [...touches.values()], sides = held.map(h => h.side);
   const l = keys.ArrowLeft || sides.includes(-1), r = keys.ArrowRight || sides.includes(1);
-  const steer = (r ? 1 : 0) - (l ? 1 : 0), brake = keys.ArrowDown || (l && r);
+  let steer = (r ? 1 : 0) - (l ? 1 : 0);
+  const drag = held.length === 1 ? held[0].x - held[0].x0 : 0;
+  if (Math.abs(drag) > 12) steer = THREE.MathUtils.clamp(drag / 70, -1, 1);
+  const brake = keys.ArrowDown || (l && r);
   const top = Math.abs(me.lat) > 4.5 ? 14 : 34;
   speed = brake ? Math.max(8, speed - 30 * dt) : speed < top ? Math.min(top, speed + 10 * dt) : Math.max(top, speed - 30 * dt);
   const [, a] = at(me.d), [, b] = at(me.d + 3);
   const bend = Math.atan2(a.z * b.x - a.x * b.z, a.x * b.x + a.z * b.z) / 3;
   me.d += speed * dt;
   // the car has to point before it moves; less steering angle is possible at speed
-  const maxAngle = 0.5 - speed * 0.0088;
-  me.turn += (steer * maxAngle - me.turn) * Math.min(1, dt * (steer ? 5 : 7));
-  me.lat = THREE.MathUtils.clamp(me.lat + (speed * Math.sin(me.turn) + bend * speed * speed * 0.045) * dt, -7, 7);
+  const maxAngle = 0.42 - speed * 0.0052;
+  me.turn += (steer * maxAngle - me.turn) * Math.min(1, dt * (steer ? 8 : 10));
+  me.lat = THREE.MathUtils.clamp(me.lat + (speed * Math.sin(me.turn) + bend * speed * speed * 0.02) * dt, -7, 7);
   place(player, me, -me.turn);
   player.rotation.order = 'YXZ';
   const lean = (me.turn - bend * 0.8) * speed / 34;
@@ -544,15 +574,26 @@ function update(dt) {
   }
   if (me.d >= L * LAPS) {
     state = 'over'; overAt = performance.now(); touches.clear();
-    msg.textContent = 'Finished P' + rank() + ' in ' + time.toFixed(1) + ' s. Tap to race again';
+    const won = rank() === 1;
+    if (won) {
+      coins += 500;
+      try { localStorage.setItem('mait', coins); } catch (e) {}
+      unlocked = Math.floor(coins / 1000) > LEVEL;
+    }
+    msg.textContent = unlocked ? 'You won 500 MAIT! New car and map unlocked. Tap to drive it'
+      : won ? 'You won 500 MAIT! Tap to race again'
+      : 'Finished P' + rank() + '. Win to earn MAIT. Tap to retry';
   }
 }
 const map = document.getElementById('map').getContext('2d');
+const bounds = new THREE.Box3().setFromPoints(samples), centre = bounds.getCenter(new THREE.Vector3());
+const zoom = 210 / Math.max(bounds.max.x - bounds.min.x, bounds.max.z - bounds.min.z);
+const mx = x => 120 + (x - centre.x) * zoom, mz = z => 120 + (z - centre.z) * zoom;
 function drawMap() {
-  const dot = (p, color, r) => { map.fillStyle = color; map.beginPath(); map.arc(45 + p.x * 1.9, 150 + p.z * 1.4, r, 0, 7); map.fill(); };
+  const dot = (p, color, r) => { map.fillStyle = color; map.beginPath(); map.arc(mx(p.x), mz(p.z), r, 0, 7); map.fill(); };
   map.clearRect(0, 0, 240, 240);
   for (const [w, color] of [[14, '#e8e8e8'], [9, '#444a55']]) {
-    map.beginPath(); for (const p of samples) map.lineTo(45 + p.x * 1.9, 150 + p.z * 1.4);
+    map.beginPath(); for (const p of samples) map.lineTo(mx(p.x), mz(p.z));
     map.closePath(); map.lineWidth = w; map.lineJoin = 'round'; map.strokeStyle = color; map.stroke();
   }
   dot(at(0)[0], '#fff', 8);
@@ -568,13 +609,14 @@ function loop(now) {
   }));
   if (state === 'play') [player, ...rivals].forEach((c, n) =>
     (c.userData.wheels || []).forEach(w => w.rotation.x += (n ? others[n - 1].v : speed) * dt / 0.45));
+  islands.forEach((o, i) => { o.position.y = o.userData.y + Math.sin(now / 1400 + i * 2) * 1.2; o.rotation.y += dt * 0.04; });
   particles(dt); drawMap();
   const [, t] = at(me.d);
   camera.position.copy(player.position).addScaledVector(t, -8.5).setY(4.6);
   camera.lookAt(player.position.x + t.x * 6, 0, player.position.z + t.z * 6);
   camera.rotateZ(THREE.MathUtils.clamp(me.turn * speed * 0.004, -0.03, 0.03));
   sun.position.set(player.position.x - 10, 12, player.position.z - 4); sun.target.position.copy(player.position);
-  hud.textContent = 'Lap ' + Math.min(LAPS, Math.max(1, Math.floor(me.d / L) + 1)) + '/' + LAPS + '   P' + rank() + '   ' + Math.round(speed * 5) + ' km/h';
+  hud.textContent = 'Lap ' + Math.min(LAPS, Math.max(1, Math.floor(me.d / L) + 1)) + '/' + LAPS + '   P' + rank() + '   ' + Math.round(speed * 5) + ' km/h   ' + coins + ' MAIT';
   blur.uniforms.amount.value = state === 'play' ? speed * 0.0007 : 0;
   composer.render();
   requestAnimationFrame(loop);
@@ -583,8 +625,9 @@ function resize() {
   renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
   camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
 }
-addEventListener('pointerdown', e => { press(); touches.set(e.pointerId, e.clientX < innerWidth / 2 ? -1 : 1); });
+addEventListener('pointerdown', e => { press(); touches.set(e.pointerId, { side: e.clientX < innerWidth / 2 ? -1 : 1, x0: e.clientX, x: e.clientX }); });
 for (const type of ['pointerup', 'pointercancel']) addEventListener(type, e => touches.delete(e.pointerId));
+addEventListener('pointermove', e => { const h = touches.get(e.pointerId); if (h) h.x = e.clientX; });
 addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'Space') press(); });
 addEventListener('keyup', e => keys[e.code] = false);
 addEventListener('resize', resize);
