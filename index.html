@@ -56,12 +56,23 @@ const hud = document.getElementById('hud'), msg = document.getElementById('msg')
 // MAIT coins are saved on this device. Every 1000 unlocks the next car and map.
 let coins = 0, unlocked = false;
 try { coins = +localStorage.getItem('mait') || 0; } catch (e) {}
-const LEVEL = Math.floor(coins / 1000), STAGE = LEVEL % 3;
-const SIZE = [3, 3.4, 3.8][STAGE];
+// maps stay unlocked even if coins are lost later
+let best = coins, chosen = -1;
+try {
+  best = Math.max(coins, +localStorage.getItem('maitBest') || 0);
+  chosen = +(localStorage.getItem('maitMap') ?? -1);
+  localStorage.setItem('maitBest', best);
+} catch (e) {}
+const LEVEL = Math.floor(best / 1000), OPEN = Math.min(LEVEL + 1, 4);
+const STAGE = chosen >= 0 && chosen < OPEN ? chosen : OPEN - 1;
+const MAPS = ['Green Valley', 'Desert Run', 'Snow Peak', 'Deep Space'];
+function chooseMap(i) { try { localStorage.setItem('maitMap', i); } catch (e) {} location.reload(); }
+const SIZE = [3, 3.4, 3.8, 3.8][STAGE], SPACE = STAGE === 3;
 const theme = [
   { fog: '#c98a78', ground: [50, 125, 45], peaks: ['#56657f', '#8d7a96'], grass: ['#5f9e3a', '#77b344', '#4d8a34', '#94b84c'], leaf: '#16240c' },
   { fog: '#d9a97a', ground: [185, 140, 85], peaks: ['#96603f', '#c08a62'], grass: ['#a89a4c', '#c2a45c', '#8d8a48', '#b98d52'], leaf: '#3a2a06' },
-  { fog: '#c3d1e4', ground: [200, 212, 225], peaks: ['#8398b6', '#bccbe0'], grass: ['#dfe8f2', '#c2d3e2', '#ffffff', '#a9bdcf'], leaf: '#6f8290' }
+  { fog: '#c3d1e4', ground: [200, 212, 225], peaks: ['#8398b6', '#bccbe0'], grass: ['#dfe8f2', '#c2d3e2', '#ffffff', '#a9bdcf'], leaf: '#6f8290' },
+  { fog: '#0d0a24', ground: [48, 34, 78], peaks: ['#000', '#000'], grass: ['#000'], leaf: '#000' }
 ][STAGE];
 // Garage: coins spent are tracked apart from coins earned, so maps stay unlocked
 let spent = 0, owned = [0], CAR = 0;
@@ -125,7 +136,8 @@ function noiseTex(rx, ry, color) {
 const TRACKS = [
   [[0,0],[0,-60],[20,-90],[60,-85],[75,-55],[50,-30],[70,0],[60,35],[25,45],[0,35]],
   [[0,0],[0,-55],[18,-88],[52,-92],[76,-70],[68,-40],[55,-15],[74,15],[50,42],[12,36]],
-  [[0,0],[0,-50],[-5,-82],[30,-98],[68,-75],[55,-45],[75,-12],[65,28],[38,38],[10,40]]
+  [[0,0],[0,-50],[-5,-82],[30,-98],[68,-75],[55,-45],[75,-12],[65,28],[38,38],[10,40]],
+  [[0,0],[0,-65],[25,-95],[62,-90],[80,-60],[55,-30],[78,0],[70,35],[35,48],[8,35]]
 ];
 const curve = new THREE.CatmullRomCurve3(TRACKS[STAGE].map(([x, z]) => new THREE.Vector3(x * SIZE, 0, z * SIZE)), true);
 const L = curve.getLength(), LAPS = 2, rep = Math.round(L / 4.5);
@@ -183,6 +195,21 @@ sc.putImageData(si, 0, 0);
 sky.mapping = THREE.EquirectangularReflectionMapping;
 scene.background = sky;
 scene.environment = new THREE.PMREMGenerator(renderer).fromEquirectangular(sky).texture;
+if (SPACE) {   // starry sky with nebula clouds
+  const c = document.createElement('canvas'); c.width = 2048; c.height = 1024;
+  const g = c.getContext('2d'); g.fillStyle = '#05030f'; g.fillRect(0, 0, 2048, 1024);
+  for (const [x, y, r, color] of [[420, 400, 420, '#5a1e8c'], [1300, 330, 380, '#10538a'], [1800, 460, 300, '#8c1e5c'], [820, 470, 260, '#1e6a72']]) {
+    const f = g.createRadialGradient(x, y, 0, x, y, r); f.addColorStop(0, color + 'aa'); f.addColorStop(1, color + '00');
+    g.fillStyle = f; g.fillRect(0, 0, 2048, 1024);
+  }
+  for (let i = 0; i < 2600; i++) {
+    g.fillStyle = ['#fff', '#fff', '#bcd6ff', '#ffe3b0'][i % 4];
+    const r = Math.random() < 0.04 ? 2.4 : 0.9;
+    g.beginPath(); g.arc(Math.random() * 2048, Math.random() * 640, r, 0, 7); g.fill();
+  }
+  const stars = new THREE.CanvasTexture(c); stars.mapping = THREE.EquirectangularReflectionMapping;
+  scene.background = stars;
+}
 
 // Planar reflection, strongest in the wet patches
 const mirror = new THREE.Reflector(ribbon, {
@@ -359,7 +386,7 @@ leafMat.onBeforeCompile = leafGlow;
 const spots = [];
 for (let d = 0; d < L; d += 9) for (const k of [-1, 1]) {
   const p = side(d, k * (11.5 + Math.random() * 7));
-  if (clear(p) && !(k > 0 && (d < 30 || d > L - 20))) spots.push(p);
+  if (!SPACE && clear(p) && !(k > 0 && (d < 30 || d > L - 20))) spots.push(p);
 }
 const batch = (geo, mat, n) => {
   const m = new THREE.InstancedMesh(geo, mat, n);
@@ -402,9 +429,9 @@ function scatter(count, geo, color, lift, min, max, colors, shadow) {
   }
 }
 const tuft = new THREE.ConeGeometry(0.16, 0.5, 4, 1, true);
-scatter(5000, tuft, '#ffffff', 0.25, 0.5, 1.3, theme.grass);
-scatter(900, new THREE.IcosahedronGeometry(0.1, 0), '#ffffff', 1.5, 0.7, 1.4, ['#ffffff', '#ffd83d', '#ff5d8f', '#b46cff', '#ff7a33']);
-scatter(160, clump, '#ffffff', 0.6, 0.35, 0.8, ['#3f7a30', '#598f36', '#2f6330'], true);
+if (!SPACE) scatter(5000, tuft, '#ffffff', 0.25, 0.5, 1.3, theme.grass);
+if (!SPACE) scatter(900, new THREE.IcosahedronGeometry(0.1, 0), '#ffffff', 1.5, 0.7, 1.4, ['#ffffff', '#ffd83d', '#ff5d8f', '#b46cff', '#ff7a33']);
+if (!SPACE) scatter(160, clump, '#ffffff', 0.6, 0.35, 0.8, ['#3f7a30', '#598f36', '#2f6330'], true);
 scatter(90, new THREE.DodecahedronGeometry(0.6), '#8b8f96', 0.25, 0.3, 1.1, null, true);
 
 // Guard rails on both edges
@@ -440,8 +467,8 @@ for (const z of [-7, 7]) box(0.15, 4.4, 0.15, '#444a55', 3.8, 2.2, z, stand);
     const h = tall * (0.65 + 0.2 * Math.sin(a * 5 + n) + 0.12 * Math.sin(a * 13 + n * 2) + 0.06 * Math.sin(a * 31));
     v.setY(i, v.getY(i) > 0 ? h : -2);
   }
-  const ridge = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, side: THREE.BackSide, fog: false }));
-  ridge.position.set(35 * SIZE, 0, -25 * SIZE); scene.add(ridge);
+  if (!SPACE) var ridge = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, side: THREE.BackSide, fog: false }));
+  if (!SPACE) { ridge.position.set(35 * SIZE, 0, -25 * SIZE); scene.add(ridge); }
 });
 for (let d = 15; d < L; d += 40) {
   const lamp = new THREE.Group(), [, t] = at(d);
@@ -478,6 +505,44 @@ function addIsland(file, x, y, z, width) {
 }
 addIsland('island.glb', -5 * SIZE, 34, -140 * SIZE, 90);
 addIsland('island2.glb', 38 * SIZE, 30, -22 * SIZE, 36);
+// models standing beside the road: [distance round the lap (0-1), side], width
+function addProps(file, places, width) {
+  new THREE.GLTFLoader().load(file, gltf => {
+    const box3 = new THREE.Box3().setFromObject(gltf.scene), size = box3.getSize(new THREE.Vector3()), mid = box3.getCenter(new THREE.Vector3());
+    gltf.scene.position.set(-mid.x, -box3.min.y, -mid.z);
+    for (const [f, k] of places) {
+      let lat = width / 2 + 16, p = side(f * L, k * lat);
+      while (lat < 150 && samples.some(q => q.distanceTo(p) < width / 2 + 10)) p = side(f * L, k * (lat += 6));
+      if (lat >= 150) continue;
+      const g = new THREE.Group(); g.add(gltf.scene.clone());
+      g.scale.setScalar(width / Math.max(size.x, size.z));
+      g.position.copy(p); g.lookAt(at(f * L)[0]); scene.add(g);
+    }
+  }, undefined, () => {});
+}
+if (STAGE === 1) addProps('silo.glb', [[0.05, -1], [0.2, 1], [0.38, -1], [0.55, 1], [0.72, -1], [0.88, 1]], 11);
+if (STAGE === 2) {
+  addProps('snowcastle.glb', [[0.1, -1], [0.6, -1]], 45);
+  addProps('xmas.glb', [[0.04, 1], [0.25, -1], [0.42, 1], [0.7, 1], [0.86, -1]], 12);
+}
+if (STAGE === 0) [0.08, 0.3, 0.52, 0.74, 0.92].forEach((f, i) => {
+  const p = side(f * L, i % 2 ? 22 : -22);
+  addIsland('mushroom.glb', p.x, 11 + i % 3 * 3, p.z, 9);
+});
+if (SPACE) {   // planets and drifting asteroids
+  [['#e0784a', 30, 0.15, -90], ['#4aa8e0', 20, 0.45, 80], ['#b56ae0', 42, 0.75, -140]].forEach(([color, r, f, lat]) => {
+    const planet = new THREE.Mesh(new THREE.SphereGeometry(r, 32, 24), new THREE.MeshStandardMaterial({ color, roughness: 0.8, emissive: color, emissiveIntensity: 0.25, fog: false }));
+    planet.position.copy(side(f * L, lat)).setY(45); scene.add(planet);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(r * 1.6, r * 0.08, 4, 64), new THREE.MeshBasicMaterial({ color: '#d9cdea', fog: false }));
+    ring.rotation.x = 1.25; planet.add(ring);
+  });
+  const rock = new THREE.DodecahedronGeometry(1), stone = new THREE.MeshStandardMaterial({ color: '#6d6480', flatShading: true });
+  for (let i = 0; i < 90; i++) {
+    const a = new THREE.Mesh(rock, stone);
+    a.position.copy(side(Math.random() * L, (i % 2 ? 1 : -1) * (14 + Math.random() * 40))).setY(3 + Math.random() * 20);
+    a.scale.setScalar(0.4 + Math.random() * 2); a.rotation.set(i, i * 2, i * 3); scene.add(a);
+  }
+}
 
 // Realistic cars: if car.glb is in the repository, it replaces the built-in cars
 const TURN_MODEL = Math.PI;   // use 0 if your model drives backwards
@@ -596,14 +661,25 @@ function jumpScare() {
 }
 // Turbo pickups on the road
 let boost = 0;
-const turboMat = new THREE.MeshBasicMaterial({ color: '#19e6ff' });
-const padMat = new THREE.MeshBasicMaterial({ color: '#19e6ff', transparent: true, opacity: 0.45, depthWrite: false });
+const turboMat = new THREE.MeshBasicMaterial({ color: '#ffe14a' });
+const ringMat = new THREE.MeshBasicMaterial({ color: '#28e7ff' });
+const arrows = document.createElement('canvas'); arrows.width = 128; arrows.height = 256;
+const arrowCtx = arrows.getContext('2d'); arrowCtx.fillStyle = 'rgba(0,40,70,.7)'; arrowCtx.fillRect(0, 0, 128, 256);
+arrowCtx.strokeStyle = '#28e7ff'; arrowCtx.lineWidth = 18; arrowCtx.lineJoin = 'round';
+for (const y of [30, 110, 190]) { arrowCtx.beginPath(); arrowCtx.moveTo(18, y + 45); arrowCtx.lineTo(64, y); arrowCtx.lineTo(110, y + 45); arrowCtx.stroke(); }
+const padMat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(arrows), transparent: true, depthWrite: false });
+const glowMat = new THREE.MeshBasicMaterial({ color: '#28e7ff', transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending });
+const bolt = new THREE.ExtrudeGeometry(new THREE.Shape([[0.15, 0.9], [-0.5, -0.1], [-0.08, -0.1], [-0.25, -0.9], [0.5, 0.2], [0.06, 0.2], [0.4, 0.9]]
+  .map(p => new THREE.Vector2(...p))), { depth: 0.2, bevelThickness: 0.05, bevelSize: 0.05, bevelSegments: 2 });
+bolt.translate(0, 0, -0.1);
 const turbos = [0.09, 0.22, 0.36, 0.5, 0.63, 0.77, 0.9].map((f, i) => {
   const d = f * L, lat = [-3, 2.5, 0, 3, -2.5][i % 5], g = new THREE.Group();
-  const pad = new THREE.Mesh(new THREE.CircleGeometry(1.4, 24), padMat);
-  pad.rotation.x = -Math.PI / 2; pad.position.y = 0.06; g.add(pad);
-  const gem = new THREE.Mesh(new THREE.ConeGeometry(0.6, 1.2, 4), turboMat);
-  gem.rotation.x = -Math.PI / 2; gem.position.y = 1.2; g.add(gem);
+  const pad = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 5), padMat);
+  pad.rotation.x = -Math.PI / 2; pad.position.y = 0.07; g.add(pad);
+  const gem = new THREE.Group(); gem.position.y = 1.6; g.add(gem);
+  gem.add(new THREE.Mesh(bolt, turboMat), new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.09, 8, 32), ringMat));
+  const glow = new THREE.Mesh(new THREE.CylinderGeometry(1, 1.3, 3.4, 24, 1, true), glowMat);
+  glow.position.y = 1.7; g.add(glow);
   g.position.copy(side(d, lat)); scene.add(g);
   const t = at(d)[1]; g.rotation.y = Math.atan2(-t.x, -t.z);
   return { d, lat, g, gem, wait: 0 };
@@ -624,26 +700,30 @@ function updateTurbos(dt) {
 }
 const LEVELS = [
   { name: 'Easy', prize: 50, speed: 20 }, { name: 'Medium', prize: 100, speed: 25 },
-  { name: 'Hard', prize: 200, speed: 29 }, { name: 'MAIT', prize: 500, speed: 32.5 }
+  { name: 'Hard', prize: 200, speed: 29 }, { name: 'MAIT', prize: 500, speed: 32.5 },
+  { name: 'MAIT+', prize: 1000, fine: 100, speed: 42 }
 ];
 let difficulty = LEVELS[0];
 const menu = document.getElementById('menu');
 menu.addEventListener('pointerdown', e => e.stopPropagation());
 function showMenu(result) {
-  const map = ['Green Valley', 'Desert Run', 'Snow Peak'][STAGE];
+  const map = MAPS[STAGE];
   menu.innerHTML = '<h1>Highway Rush</h1>'
     + (result ? '<p><b>' + result + '</b></p>' : '')
-    + '<p>Map: <b>' + map + '</b> · ' + LAPS + ' laps · 4 cars<br>Balance: <b>' + (coins - spent) + ' MAIT</b> · New map in ' + (1000 - coins % 1000) + ' MAIT</p>'
+    + '<p>Map: <b>' + map + '</b> · ' + LAPS + ' laps · 4 cars<br>Balance: <b>' + (coins - spent) + ' MAIT</b> · ' + (OPEN < 4 ? 'Next map at ' + OPEN * 1000 + ' MAIT' : 'All maps unlocked') + '</p>'
     + '<p>Turn the wheel to steer and hold BRAKE for corners. Blue pads give turbo. Only 1st place earns MAIT, and new cars are in the Garage.</p>';
   const button = (left, right, tap) => {
     const b = document.createElement('button'), a = document.createElement('span'), c = document.createElement('span');
     a.textContent = left; c.textContent = right; b.append(a, c); b.onclick = tap; menu.appendChild(b);
   };
   if (unlocked) button('Drive the new map', '➜', () => location.reload());
-  else LEVELS.forEach(l => button(l.name, 'win ' + l.prize + ' MAIT', () => {
+  else LEVELS.forEach(l => button(l.name, 'win ' + l.prize + (l.fine ? ', lose ' + l.fine : '') + ' MAIT', () => {
     difficulty = l; unlockSound(); reset(); state = 'play';
     menu.hidden = true; garageBtn.hidden = true;
   }));
+  if (OPEN > 1 && !unlocked) MAPS.slice(0, OPEN).forEach((name, i) => {
+    if (i !== STAGE) button('Go to ' + name, '➜', () => chooseMap(i));
+  });
   menu.hidden = false;
 }
 function press() {
@@ -693,12 +773,18 @@ function update(dt) {
     if (rank() === 4) jumpScare();
     if (won) {
       coins += difficulty.prize;
-      try { localStorage.setItem('mait', coins); } catch (e) {}
-      unlocked = Math.floor(coins / 1000) > LEVEL;
+      best = Math.max(best, coins);
+      unlocked = Math.floor(best / 1000) > LEVEL && OPEN < 4;
     }
+    const lost = won ? 0 : Math.max(0, Math.min(difficulty.fine || 0, coins - spent));
+    coins -= lost;
+    try {
+      localStorage.setItem('mait', coins); localStorage.setItem('maitBest', best);
+      if (unlocked) localStorage.setItem('maitMap', OPEN);
+    } catch (e) {}
     showMenu(unlocked ? 'You won ' + difficulty.prize + ' MAIT and unlocked a new map!'
       : won ? 'You won ' + difficulty.prize + ' MAIT on ' + difficulty.name + '!'
-      : 'You finished P' + rank() + ' on ' + difficulty.name + '. Come 1st to earn MAIT.');
+      : 'You finished P' + rank() + ' on ' + difficulty.name + (lost ? ' and lost ' + lost + ' MAIT.' : '. Come 1st to earn MAIT.'));
   }
 }
 const map = document.getElementById('map').getContext('2d');
