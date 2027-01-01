@@ -61,6 +61,7 @@
 <canvas id="map" width="240" height="240" style="position:fixed;right:8px;top:calc(56px + env(safe-area-inset-top,0px));width:110px;height:110px;background:#0007;border-radius:12px;pointer-events:none"></canvas>
 <div id="msg">Highway Rush<br>Win to earn MAIT. Turn the wheel to steer</div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/objects/Reflector.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
@@ -80,7 +81,9 @@ try {
   localStorage.setItem('maitBest', best);
 } catch (e) {}
 const LEVEL = Math.floor(best / 1000), OPEN = Math.min(LEVEL + 1, 4);
-const STAGE = chosen >= 0 && chosen < OPEN ? chosen : OPEN - 1;
+let joining = null;   // set when joining a friend on another map
+try { joining = sessionStorage.getItem('mpJoin'); } catch (e) {}
+const STAGE = joining ? +joining[0] : chosen >= 0 && chosen < OPEN ? chosen : OPEN - 1;
 const MAPS = ['Green Valley', 'Desert Run', 'Snow Peak', 'Deep Space'];
 function chooseMap(i) { try { localStorage.setItem('maitMap', i); } catch (e) {} location.reload(); }
 const SIZE = [3.7, 4.2, 4.7, 4.7][STAGE], SPACE = STAGE === 3;
@@ -785,12 +788,13 @@ function showMenu(result) {
   if (result) add_(menu, 'p', '', result).style.color = '#fff';
   add_(menu, 'div', 'balance', (coins - spent) + ' MAIT');
   add_(menu, 'p', '', MAPS[STAGE] + ' · ' + LAPS + ' laps' + (OPEN < 4 ? ' · next map at ' + OPEN * 1000 : ''));
+  if (net) { roomMenu(); menu.hidden = false; return; }
   if (unlocked) tile(menu, 'Drive the new map', '', '', () => location.reload());
   else {
     add_(menu, 'div', 'title', 'Race');
     const races = add_(menu, 'div', 'grid');
     LEVELS.forEach(l => tile(races, l.name, '+' + l.prize + (l.fine ? ' if you win, −' + l.fine + ' if not' : ' MAIT'), l.fine ? 'wide' : '', () => {
-      difficulty = l; unlockSound(); reset(); state = 'play';
+      difficulty = l; unlockSound(); rivals.forEach(m => m.visible = true); reset(); state = 'play';
       menu.hidden = true; document.body.classList.remove('menu');
     }));
     if (OPEN > 1) {
@@ -798,11 +802,100 @@ function showMenu(result) {
       const maps = add_(menu, 'div', 'grid');
       MAPS.slice(0, OPEN).forEach((name, i) => tile(maps, name, '', i === STAGE ? 'on' : '', () => i !== STAGE && chooseMap(i)));
     }
+    add_(menu, 'div', 'title', 'Online with friends');
+    const online = add_(menu, 'div', 'grid');
+    tile(online, 'Create room', '', '', hostRoom);
+    tile(online, 'Join room', '', '', () => joinRoom(prompt('Room code')));
     tile(menu, 'Garage', '', '', () => showGarage());
     tile(menu, 'Puzzles', 'earn MAIT', '', () => showPuzzles());
   }
   add_(menu, 'p', '', 'Turn the wheel to steer. Blue pads give turbo.');
   menu.hidden = false;
+}
+// Online racing. The room creator relays everyone's position to the others.
+let net = null, sent = 0, finishers = 0;
+const ROOM = 'maitrush-cars-';
+const newNet = code => ({ code, host: false, peer: null, links: [], slot: 0, players: [0], status: 'Connecting…' });
+function sendAll(msg, except) { for (const l of net.links) if (l !== except && l.open) l.send(msg); }
+function leaveRoom(why) {
+  try { sessionStorage.removeItem('mpJoin'); } catch (e) {}
+  if (why) alert(why);
+  location.reload();
+}
+function hostRoom() {
+  if (!window.Peer) return alert('Online play could not load. Check your connection and reload.');
+  const code = STAGE + Math.random().toString(36).slice(2, 6).toUpperCase().padEnd(4, 'X');
+  net = newNet(code); net.host = true; net.peer = new Peer(ROOM + code);
+  net.peer.on('open', () => { net.status = ''; showMenu(); });
+  net.peer.on('error', () => leaveRoom('Could not create the room. Try again.'));
+  net.peer.on('connection', link => link.on('open', () => {
+    const slot = [1, 2, 3].find(n => !net.players.includes(n));
+    if (!slot || state === 'play') { link.send({ t: 'full' }); return setTimeout(() => link.close(), 500); }
+    link.slot = slot; net.links.push(link); net.players.push(slot);
+    link.on('data', m => {
+      if (m.t === 'pos' || m.t === 'done') { m.slot = link.slot; sendAll(m, link); receive(m); }
+    });
+    link.on('close', () => {
+      net.links = net.links.filter(l => l !== link); net.players = net.players.filter(n => n !== link.slot);
+      sendAll({ t: 'left', slot: link.slot }); receive({ t: 'left', slot: link.slot });
+      sendAll({ t: 'roster', players: net.players });
+      if (state !== 'play') showMenu();
+    });
+    link.send({ t: 'slot', slot }); sendAll({ t: 'roster', players: net.players }); showMenu();
+  }));
+  showMenu();
+}
+function joinRoom(code) {
+  code = (code || '').trim().toUpperCase();
+  if (!/^[0-3][A-Z0-9]{4}$/.test(code)) return code && alert('A room code has 5 characters.');
+  if (!window.Peer) return alert('Online play could not load. Check your connection and reload.');
+  if (+code[0] !== STAGE) {   // load the host's map first, even if it is still locked here
+    try { sessionStorage.setItem('mpJoin', code); } catch (e) { return alert('Switch to the same map as your friend first.'); }
+    return location.reload();
+  }
+  net = newNet(code); net.peer = new Peer();
+  net.peer.on('error', () => leaveRoom('Room not found. Check the code.'));
+  net.peer.on('open', () => {
+    const link = net.peer.connect(ROOM + code); net.links = [link];
+    link.on('open', () => { net.status = ''; showMenu(); });
+    link.on('data', receive);
+    link.on('close', () => leaveRoom('The room was closed.'));
+  });
+  showMenu();
+}
+function receive(m) {
+  if (m.t === 'full') return leaveRoom('That room is full or already racing.');
+  if (m.t === 'slot') net.slot = m.slot;
+  if (m.t === 'roster') { net.players = m.players; if (state !== 'play') showMenu(); }
+  if (m.t === 'start') return startOnline();
+  if (state !== 'play') return;
+  const c = others.find(o => o.slot === m.slot);
+  if (!c || c.done) return;
+  if (m.t === 'pos') Object.assign(c, { d: m.d, lat: m.lat, v: m.v });
+  if (m.t === 'done' || m.t === 'left') {
+    c.done = true; c.v = 0; c.mesh.visible = false;
+    c.d = m.t === 'done' ? 1e7 - ++finishers : -1e7;   // finished players stay ahead of you
+  }
+}
+const gridSpot = slot => ({ d: -6 - Math.floor(slot / 2) * 7, lat: slot % 2 ? 3 : -3 });
+function startOnline() {
+  difficulty = { name: 'Online', prize: 0 };
+  unlockSound(); reset(); finishers = 0;
+  Object.assign(me, gridSpot(net.slot)); place(player, me);
+  others = net.players.filter(n => n !== net.slot).map((slot, i) => ({ ...gridSpot(slot), v: 0, slot, mesh: rivals[i] }));
+  rivals.forEach((m, i) => { m.visible = i < others.length; if (others[i]) place(m, others[i]); });
+  state = 'play'; menu.hidden = true; document.body.classList.remove('menu');
+}
+function sendPosition(now) {
+  if (!net || state !== 'play' || now - sent < 80) return;
+  sent = now; sendAll({ t: 'pos', slot: net.slot, d: me.d, lat: me.lat, v: off ? 0 : speed });
+}
+function roomMenu() {
+  add_(menu, 'div', 'title', 'Online room code');
+  add_(menu, 'div', 'balance', net.code);
+  add_(menu, 'p', '', net.status || net.players.length + ' of 4 players. ' + (net.host ? 'Share the code, then start.' : 'Waiting for the host to start.'));
+  if (net.host && !net.status && net.players.length > 1) tile(menu, 'Start race', '', '', () => { sendAll({ t: 'start' }); startOnline(); });
+  tile(menu, 'Leave room', '', '', () => leaveRoom());
 }
 function press() {
   if (state !== 'play' && performance.now() - overAt > 1000) {
@@ -831,7 +924,7 @@ function offMap(dt, steer, brake) {
   const p = player.position;
   p.x -= Math.sin(off.h) * speed * dt; p.z -= Math.cos(off.h) * speed * dt; p.y = off.y;
   player.rotation.set(off.y ? off.vy * 0.02 : 0, off.h, 0, 'YXZ');
-  others.forEach((c, i) => { c.d += c.v * dt; place(rivals[i], c); });
+  others.forEach((c, i) => { c.d += c.v * dt; place(c.mesh || rivals[i], c); });
   warning.textContent = 'Off the map! Get back: ' + Math.ceil(15 - off.t);
   if (off.y === 0 && off.t > 1.5) for (let i = -40; i <= 40; i++) {   // landed back on the road?
     const d = me.d + i * 2;
@@ -844,6 +937,7 @@ function offMap(dt, steer, brake) {
   if (off.t >= 15) {
     off = null; warning.textContent = '';
     state = 'over'; garageBtn.hidden = false; overAt = performance.now();
+    if (net) sendAll({ t: 'left', slot: net.slot });
     const lost = Math.max(0, Math.min(200, coins - spent));
     coins -= lost;
     try { localStorage.setItem('mait', coins); } catch (e) {}
@@ -886,8 +980,8 @@ function update(dt) {
     emit(p.x, 0.2, p.z, [Math.random() - 0.5, 4, Math.random() - 0.5], 0.5, [0.55, 0.55, 0.55]);
   }
   others.forEach((c, i) => {
-    c.d += c.v * Math.min(1, time / 3) * dt; place(rivals[i], c);
-    if (rivals[i].position.distanceTo(player.position) < 2) {
+    c.d += c.v * (c.slot === undefined ? Math.min(1, time / 3) : 1) * dt; place(c.mesh || rivals[i], c);
+    if ((c.mesh || rivals[i]).position.distanceTo(player.position) < 2) {
       speed = Math.min(speed, c.v * 0.7); me.lat += me.lat > c.lat ? 0.3 : -0.3;
       emit(player.position.x, 0.8, player.position.z, [Math.random() * 6 - 3, 3, Math.random() * 6 - 3], 0.6, [1, 0.6, 0.15]);
     }
@@ -898,6 +992,7 @@ function update(dt) {
   }
   if (me.d >= L * LAPS) {
     state = 'over'; garageBtn.hidden = false; overAt = performance.now();
+    if (net) sendAll({ t: 'done', slot: net.slot });
     const won = rank() === 1;
     if (won && !usedBrake) secret('nobrake', 500);
     if (rank() === 4) jumpScare();
@@ -930,7 +1025,7 @@ function drawMap() {
   }
   dot(at(0)[0], '#fff', 8);
   turbos.forEach(t => t.g.visible && dot(t.g.position, '#19e6ff', 4));
-  rivals.forEach(m => dot(m.position, '#4aa3ff', 7));
+  rivals.forEach(m => m.visible && dot(m.position, '#4aa3ff', 7));
   dot(player.position, '#ff3b30', 9);
 }
 function loop(now) {
@@ -941,12 +1036,12 @@ function loop(now) {
     f.scale.y = 0.6 + Math.random() * 0.8;
   }));
   if (state === 'play') [player, ...rivals].forEach((c, n) =>
-    (c.userData.wheels || []).forEach(w => w.rotation.x += (n ? others[n - 1].v : speed) * dt / 0.45));
+    (c.userData.wheels || []).forEach(w => w.rotation.x += (n ? others[n - 1]?.v || 0 : speed) * dt / 0.45));
   islands.forEach((o, i) => { o.position.y = o.userData.y + Math.sin(now / 1400 + i * 2) * 1.2; o.rotation.y += dt * 0.04; });
   turbos.forEach(t => t.gem.rotation.y += dt * 4);
   const fov = state === 'play' && boost > 0 ? 82 : 70;   // wider view during turbo
   camera.fov += (fov - camera.fov) * Math.min(1, dt * 6); camera.updateProjectionMatrix();
-  flyPlanes(dt); particles(dt); drawMap();
+  sendPosition(now); flyPlanes(dt); particles(dt); drawMap();
   const t = off ? new THREE.Vector3(-Math.sin(off.h), 0, -Math.cos(off.h)) : at(me.d)[1];
   camera.position.copy(player.position).addScaledVector(t, -8.5).setY(4.6);
   camera.lookAt(player.position.x + t.x * 6, 0, player.position.z + t.z * 6);
@@ -1086,6 +1181,7 @@ function play(n) {
   backTile('Back', () => showPuzzles());
 }
 garageBtn.onclick = showGarage;
+if (joining) setTimeout(() => { try { sessionStorage.removeItem('mpJoin'); } catch (e) {} joinRoom(joining); }, 800);
 allBonus();
 // tap the game's name seven times
 menu.addEventListener('click', e => { if (e.target.tagName === 'H1' && ++titleTaps === 7) secret('title', 200); });
