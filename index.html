@@ -856,7 +856,7 @@ function joinRoom(code) {
   net = newNet(code); net.peer = new Peer();
   net.peer.on('error', () => leaveRoom('Room not found. Check the code.'));
   net.peer.on('open', () => {
-    const link = net.peer.connect(ROOM + code); net.links = [link];
+    const link = net.peer.connect(ROOM + code, { serialization: 'json' }); net.links = [link];
     link.on('open', () => { net.status = ''; showMenu(); });
     link.on('data', receive);
     link.on('close', () => leaveRoom('The room was closed.'));
@@ -871,7 +871,9 @@ function receive(m) {
   if (state !== 'play') return;
   const c = others.find(o => o.slot === m.slot);
   if (!c || c.done) return;
-  if (m.t === 'pos') Object.assign(c, { d: m.d, lat: m.lat, v: m.v });
+  if (m.t === 'pos' && m.n > (c.n || 0)) {
+    Object.assign(c, { n: m.n, td: m.d + m.v * 0.1, tlat: m.lat, v: m.v, age: 0 });   // 0.1 s allows for delay
+  }
   if (m.t === 'done' || m.t === 'left') {
     c.done = true; c.v = 0; c.mesh.visible = false;
     c.d = m.t === 'done' ? 1e7 - ++finishers : -1e7;   // finished players stay ahead of you
@@ -880,15 +882,29 @@ function receive(m) {
 const gridSpot = slot => ({ d: -6 - Math.floor(slot / 2) * 7, lat: slot % 2 ? 3 : -3 });
 function startOnline() {
   difficulty = { name: 'Online', prize: 0 };
+  renderer.setPixelRatio(Math.min(devicePixelRatio, LOW ? 1 : 1.25)); resize(); mirror.visible = false;
   unlockSound(); reset(); finishers = 0;
   Object.assign(me, gridSpot(net.slot)); place(player, me);
   others = net.players.filter(n => n !== net.slot).map((slot, i) => ({ ...gridSpot(slot), v: 0, slot, mesh: rivals[i] }));
   rivals.forEach((m, i) => { m.visible = i < others.length; if (others[i]) place(m, others[i]); });
   state = 'play'; menu.hidden = true; document.body.classList.remove('menu');
 }
+function moveRemote(c, dt) {
+  if (c.done) return;
+  c.age = (c.age || 0) + dt;
+  const v = c.age < 0.6 ? c.v : 0;   // stop guessing if updates stop
+  c.d += v * dt;
+  if (c.td !== undefined) {
+    c.td += v * dt;
+    const gap = c.td - c.d;
+    c.d += Math.abs(gap) > 25 ? gap : gap * Math.min(1, dt * 7);
+    c.lat += (c.tlat - c.lat) * Math.min(1, dt * 9);
+  }
+  place(c.mesh, c);
+}
 function sendPosition(now) {
-  if (!net || state !== 'play' || now - sent < 80) return;
-  sent = now; sendAll({ t: 'pos', slot: net.slot, d: me.d, lat: me.lat, v: off ? 0 : speed });
+  if (!net || state !== 'play' || now - sent < 50) return;
+  sent = now; sendAll({ t: 'pos', n: now, slot: net.slot, d: me.d, lat: me.lat, v: off ? 0 : speed });
 }
 function roomMenu() {
   add_(menu, 'div', 'title', 'Online room code');
@@ -924,7 +940,7 @@ function offMap(dt, steer, brake) {
   const p = player.position;
   p.x -= Math.sin(off.h) * speed * dt; p.z -= Math.cos(off.h) * speed * dt; p.y = off.y;
   player.rotation.set(off.y ? off.vy * 0.02 : 0, off.h, 0, 'YXZ');
-  others.forEach((c, i) => { c.d += c.v * dt; place(c.mesh || rivals[i], c); });
+  others.forEach((c, i) => { if (c.mesh) return moveRemote(c, dt); c.d += c.v * dt; place(rivals[i], c); });
   warning.textContent = 'Off the map! Get back: ' + Math.ceil(15 - off.t);
   if (off.y === 0 && off.t > 1.5) for (let i = -40; i <= 40; i++) {   // landed back on the road?
     const d = me.d + i * 2;
@@ -980,8 +996,9 @@ function update(dt) {
     emit(p.x, 0.2, p.z, [Math.random() - 0.5, 4, Math.random() - 0.5], 0.5, [0.55, 0.55, 0.55]);
   }
   others.forEach((c, i) => {
-    c.d += c.v * (c.slot === undefined ? Math.min(1, time / 3) : 1) * dt; place(c.mesh || rivals[i], c);
-    if ((c.mesh || rivals[i]).position.distanceTo(player.position) < 2) {
+    if (c.mesh) return moveRemote(c, dt);
+    c.d += c.v * Math.min(1, time / 3) * dt; place(rivals[i], c);
+    if (rivals[i].position.distanceTo(player.position) < 2) {
       speed = Math.min(speed, c.v * 0.7); me.lat += me.lat > c.lat ? 0.3 : -0.3;
       emit(player.position.x, 0.8, player.position.z, [Math.random() * 6 - 3, 3, Math.random() * 6 - 3], 0.6, [1, 0.6, 0.15]);
     }
@@ -1029,7 +1046,7 @@ function drawMap() {
   dot(player.position, '#ff3b30', 9);
 }
 function loop(now) {
-  const dt = Math.min((now - last) / 1000, 0.033); last = now;
+  const dt = Math.min((now - last) / 1000, net ? 0.1 : 0.033); last = now;
   if (state === 'play') update(dt);
   [player, ...rivals].forEach(c => c.userData.flames.forEach(f => {
     f.visible = state === 'play' && (c !== player || speed > 24);
@@ -1049,7 +1066,7 @@ function loop(now) {
   sun.position.set(player.position.x - 10, 12, player.position.z - 4); sun.target.position.copy(player.position);
   hud.textContent = 'Lap ' + Math.min(LAPS, Math.max(1, Math.floor(me.d / L) + 1)) + '/' + LAPS + '   P' + rank() + '   ' + Math.round(speed * 5) + ' km/h   ' + (coins - spent) + ' MAIT' + (boost > 0 ? '\nTURBO!' : '');
   blur.uniforms.amount.value = state === 'play' ? speed * 0.0007 : 0;
-  if (LOW) renderer.render(scene, camera); else composer.render();   // no motion blur on Android
+  if (LOW || net) renderer.render(scene, camera); else composer.render();   // no motion blur on Android
   requestAnimationFrame(loop);
 }
 function resize() {
