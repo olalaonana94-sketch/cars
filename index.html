@@ -26,6 +26,22 @@
   #menu h1{margin:0 0 6px;font-size:26px} #menu p{margin:6px 0;font-size:14px;line-height:1.4}
   #menu button{display:flex;justify-content:space-between;width:100%;margin-top:8px}
   #garage{z-index:10;overflow:auto}
+  #garageBtn,body.menu #hud,body.menu #wheel,body.menu #brake,body.menu #map{display:none}
+  #menu div,#garage div{position:static;pointer-events:auto;text-shadow:none}
+  #menu div.grid,#garage div.grid{display:grid}
+  #menu div.balance,#garage div.balance{display:inline-block}
+  #menu,#garage{position:fixed;left:50%;top:50%;right:auto;bottom:auto;transform:translate(-50%,-50%);box-sizing:border-box;width:min(360px,calc(100% - 24px));max-height:calc(100% - 24px);overflow:auto;background:#10131cee;border:1px solid #ffffff26;border-radius:20px;padding:16px;color:#fff;text-align:center;font-weight:600}
+  #garage{z-index:10;justify-content:flex-start;gap:0;background:#10131c}
+  #menu h1{margin:0;font-size:24px} #menu p,#garage p{margin:4px 0;font-size:13px;line-height:1.35;color:#c5cad8}
+  .balance{display:inline-block;margin:8px 0 2px;padding:5px 14px;border-radius:99px;background:#ffd23f22;color:#ffd23f;font-size:16px;font-weight:800}
+  .title{margin:12px 0 6px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#8d94a8;text-align:left}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  #menu .grid button,#garage .grid button,#menu>button,#garage>button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:100%;min-height:48px;margin:0;padding:8px;font-size:15px;border-radius:12px;background:#232838;color:#fff;border:1px solid #ffffff1a}
+  #menu button small,#garage button small{font-size:11px;font-weight:600;opacity:.75}
+  #menu .grid button.wide{grid-column:1/-1;background:#8d1f2b}
+  #menu .grid button.on,#garage .grid button.on{background:#ffd23f;color:#111}
+  #menu>button,#garage>button{margin-top:12px;background:#ffd23f;color:#111}
+  #garage button:disabled{opacity:.4}
 </style>
 </head>
 <body>
@@ -546,7 +562,7 @@ if (SPACE) {   // planets and drifting asteroids
 
 // Realistic cars: if car.glb is in the repository, it replaces the built-in cars
 const TURN_MODEL = Math.PI;   // use 0 if your model drives backwards
-new THREE.GLTFLoader().load(['car.glb', 'car2.glb', 'car3.glb', 'car4.glb', 'car5.glb', 'car6.glb'][CAR], gltf => {
+new THREE.GLTFLoader().load(['car.glb', 'car2.glb', 'car3.glb', 'car4.glb', 'car5.glb', 'car6.glb', 'car7.glb', 'car8.glb', 'car9.glb'][CAR], gltf => {
   const model = gltf.scene;
   model.rotation.y = TURN_MODEL;
   const size = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
@@ -706,24 +722,36 @@ const LEVELS = [
 let difficulty = LEVELS[0];
 const menu = document.getElementById('menu');
 menu.addEventListener('pointerdown', e => e.stopPropagation());
+function add_(parent, tag, cls, text) {
+  const el = document.createElement(tag); if (cls) el.className = cls; if (text) el.textContent = text;
+  parent.appendChild(el); return el;
+}
+function tile(parent, label, note, cls, tap) {
+  const b = add_(parent, 'button', cls, label); if (note) add_(b, 'small', '', note); b.onclick = tap; return b;
+}
 function showMenu(result) {
-  const map = MAPS[STAGE];
-  menu.innerHTML = '<h1>Highway Rush</h1>'
-    + (result ? '<p><b>' + result + '</b></p>' : '')
-    + '<p>Map: <b>' + map + '</b> · ' + LAPS + ' laps · 4 cars<br>Balance: <b>' + (coins - spent) + ' MAIT</b> · ' + (OPEN < 4 ? 'Next map at ' + OPEN * 1000 + ' MAIT' : 'All maps unlocked') + '</p>'
-    + '<p>Turn the wheel to steer and hold BRAKE for corners. Blue pads give turbo. Only 1st place earns MAIT, and new cars are in the Garage.</p>';
-  const button = (left, right, tap) => {
-    const b = document.createElement('button'), a = document.createElement('span'), c = document.createElement('span');
-    a.textContent = left; c.textContent = right; b.append(a, c); b.onclick = tap; menu.appendChild(b);
-  };
-  if (unlocked) button('Drive the new map', '➜', () => location.reload());
-  else LEVELS.forEach(l => button(l.name, 'win ' + l.prize + (l.fine ? ', lose ' + l.fine : '') + ' MAIT', () => {
-    difficulty = l; unlockSound(); reset(); state = 'play';
-    menu.hidden = true; garageBtn.hidden = true;
-  }));
-  if (OPEN > 1 && !unlocked) MAPS.slice(0, OPEN).forEach((name, i) => {
-    if (i !== STAGE) button('Go to ' + name, '➜', () => chooseMap(i));
-  });
+  document.body.classList.add('menu');
+  menu.replaceChildren();
+  add_(menu, 'h1', '', 'Highway Rush');
+  if (result) add_(menu, 'p', '', result).style.color = '#fff';
+  add_(menu, 'div', 'balance', (coins - spent) + ' MAIT');
+  add_(menu, 'p', '', MAPS[STAGE] + ' · ' + LAPS + ' laps' + (OPEN < 4 ? ' · next map at ' + OPEN * 1000 : ''));
+  if (unlocked) tile(menu, 'Drive the new map', '', '', () => location.reload());
+  else {
+    add_(menu, 'div', 'title', 'Race');
+    const races = add_(menu, 'div', 'grid');
+    LEVELS.forEach(l => tile(races, l.name, '+' + l.prize + (l.fine ? ' if you win, −' + l.fine + ' if not' : ' MAIT'), l.fine ? 'wide' : '', () => {
+      difficulty = l; unlockSound(); reset(); state = 'play';
+      menu.hidden = true; document.body.classList.remove('menu');
+    }));
+    if (OPEN > 1) {
+      add_(menu, 'div', 'title', 'Map');
+      const maps = add_(menu, 'div', 'grid');
+      MAPS.slice(0, OPEN).forEach((name, i) => tile(maps, name, '', i === STAGE ? 'on' : '', () => i !== STAGE && chooseMap(i)));
+    }
+    tile(menu, 'Garage', '', '', () => showGarage());
+  }
+  add_(menu, 'p', '', 'Turn the wheel to steer. Blue pads give turbo.');
   menu.hidden = false;
 }
 function press() {
@@ -852,28 +880,28 @@ brakeBtn.addEventListener('pointerdown', e => { press(); braking = true; brakeBt
 addEventListener('pointerdown', press);
 addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'Space') press(); });
 addEventListener('keyup', e => keys[e.code] = false);
-const CARS = ['Fast Charger', 'Hyper GT', 'Mister Beef', 'Classic Roadster', 'Go Kart', 'Bolide F1'], PRICE = 1000;
+const CARS = ['Fast Charger', 'Hyper GT', 'Mister Beef', 'Classic Roadster', 'Go Kart', 'Bolide F1', 'Rally Racer', 'Night Coupe', 'GT Racer'], PRICES = [0, 1000, 1000, 1000, 1000, 1000, 10000, 15000, 5000];
 const garage = document.getElementById('garage'), garageBtn = document.getElementById('garageBtn');
 function showGarage() {
-  garage.replaceChildren('Your balance: ' + (coins - spent) + ' MAIT');
-  const button = (label, off, tap) => {
-    const b = document.createElement('button'); b.textContent = label; b.disabled = off; b.onclick = tap; garage.appendChild(b);
-  };
-  CARS.forEach((name, i) => {
-    const have = owned.includes(i);
-    button(name + (i === CAR ? ' (driving)' : have ? ': drive' : ': buy for ' + PRICE + ' MAIT'),
-      i === CAR || (!have && coins - spent < PRICE), () => {
-        if (!have) { spent += PRICE; owned.push(i); }
-        try {
-          localStorage.setItem('maitSpent', spent);
-          localStorage.setItem('maitOwned', JSON.stringify(owned));
-          localStorage.setItem('maitCar', i);
-        } catch (e) {}
-        location.reload();
-      });
+  garage.replaceChildren();
+  add_(garage, 'div', 'balance', (coins - spent) + ' MAIT');
+  const grid = add_(garage, 'div', 'grid'); grid.style.marginTop = '10px';
+  CARS.map((name, i) => i).sort((a, b) => PRICES[a] - PRICES[b]).forEach(i => {
+    const have = owned.includes(i), price = PRICES[i];
+    const b = tile(grid, CARS[i], i === CAR ? 'Driving' : have ? 'Tap to drive' : price + ' MAIT', i === CAR ? 'on' : '', () => {
+      if (i === CAR) return;
+      if (!have) { spent += price; owned.push(i); }
+      try {
+        localStorage.setItem('maitSpent', spent);
+        localStorage.setItem('maitOwned', JSON.stringify(owned));
+        localStorage.setItem('maitCar', i);
+      } catch (e) {}
+      location.reload();
+    });
+    b.disabled = !have && coins - spent < price;
   });
-  button('Close', false, () => garage.style.display = 'none');
-  garage.style.display = 'flex';
+  tile(garage, 'Back', '', '', () => garage.style.display = 'none');
+  garage.style.display = 'block';
 }
 garageBtn.onclick = showGarage;
 showMenu();
