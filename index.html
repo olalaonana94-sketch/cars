@@ -649,7 +649,30 @@ function place(mesh, c, turn = 0) {
   mesh.position.copy(side(c.d, c.lat));
   mesh.rotation.y = Math.atan2(-t.x, -t.z) + turn;
 }
+// Hidden puzzles. Each one pays only once.
+let found = [];
+try { found = JSON.parse(localStorage.getItem('maitSecrets')) || []; } catch (e) {}
+let titleTaps = 0, mapTaps = 0, lastLock = 0, swings = [], usedBrake = false, pads = new Set();
+function secret(id, prize) {
+  if (found.includes(id)) return;
+  found.push(id); coins += prize; best = Math.max(best, coins);
+  try {
+    localStorage.setItem('maitSecrets', JSON.stringify(found));
+    localStorage.setItem('mait', coins); localStorage.setItem('maitBest', best);
+  } catch (e) {}
+  const note = document.createElement('p');
+  note.textContent = (id === 'all' ? 'All 5 secrets found!' : 'Secret ' + found.length + ' of 5!') + ' +' + prize + ' MAIT';
+  note.style.cssText = 'position:fixed;z-index:15;left:10%;right:10%;top:18%;margin:0;padding:12px;border-radius:14px;background:#ffd23f;color:#111;font-weight:800;text-align:center;pointer-events:none';
+  document.body.appendChild(note); setTimeout(() => note.remove(), 3000);
+  const balance = document.querySelector('#menu .balance');
+  if (balance) balance.textContent = (coins - spent) + ' MAIT';
+  if (id !== 'all') allBonus();
+}
+function allBonus() {   // the big bonus, once all five are solved
+  if (['title', 'map', 'dance', 'turbo', 'nobrake'].every(k => found.includes(k))) setTimeout(() => secret('all', 15000), 3100);
+}
 function reset() {
+  swings = []; lastLock = 0; usedBrake = false; pads = new Set(); mapTaps = 0;
   me = { d: -6, lat: -2, turn: 0 }; speed = 0; time = 0; boost = 0; turbos.forEach(t => t.wait = 0);
   others = rivals.map((m, i) => ({ d: -1 + i * 3, lat: i % 2 ? -2 : 2, v: difficulty.speed + i * 1.5 }));
   place(player, me); others.forEach((c, i) => place(rivals[i], c));
@@ -706,6 +729,7 @@ function updateTurbos(dt) {
     t.wait -= dt; t.g.visible = t.wait <= 0;
     const gap = ((me.d - t.d) % L + L * 1.5) % L - L / 2;
     if (t.g.visible && Math.abs(gap) < 2.5 && Math.abs(me.lat - t.lat) < 2.2) {
+      pads.add(t); if (pads.size === turbos.length) secret('turbo', 500);
       boost = 3; t.wait = 8; speed = Math.max(speed, 44);
     }
   }
@@ -750,6 +774,7 @@ function showMenu(result) {
       MAPS.slice(0, OPEN).forEach((name, i) => tile(maps, name, '', i === STAGE ? 'on' : '', () => i !== STAGE && chooseMap(i)));
     }
     tile(menu, 'Garage', '', '', () => showGarage());
+    tile(menu, 'Puzzles', 'earn MAIT', '', () => showPuzzles());
   }
   add_(menu, 'p', '', 'Turn the wheel to steer. Blue pads give turbo.');
   menu.hidden = false;
@@ -766,6 +791,12 @@ function update(dt) {
   const key = (keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0);
   const steer = key || THREE.MathUtils.clamp(wheelAngle / 90, -1, 1);
   const brake = keys.ArrowDown || braking;
+  if (brake) usedBrake = true;
+  const lock = steer > 0.9 ? 1 : steer < -0.9 ? -1 : 0;
+  if (lock && lock !== lastLock) {          // full left, right, left, right, left, right
+    lastLock = lock; swings.push(time);
+    if (swings.length >= 6 && time - swings[swings.length - 6] < 4) secret('dance', 200);
+  }
   updateTurbos(dt);
   const top = boost > 0 ? 52 : Math.abs(me.lat) > 6 ? 14 : 34;
   speed = brake ? Math.max(8, speed - 30 * dt) : speed < top ? Math.min(top, speed + 10 * dt) : Math.max(top, speed - 30 * dt);
@@ -798,6 +829,7 @@ function update(dt) {
   if (me.d >= L * LAPS) {
     state = 'over'; garageBtn.hidden = false; overAt = performance.now();
     const won = rank() === 1;
+    if (won && !usedBrake) secret('nobrake', 500);
     if (rank() === 4) jumpScare();
     if (won) {
       coins += difficulty.prize;
@@ -903,7 +935,94 @@ function showGarage() {
   tile(garage, 'Back', '', '', () => garage.style.display = 'none');
   garage.style.display = 'block';
 }
+// Five puzzles, each pays once
+let solved = [];
+try { solved = JSON.parse(localStorage.getItem('maitPuzzles')) || []; } catch (e) {}
+const PUZZLES = [['Number pattern', 100], ['Secret code', 150], ['Lights out', 200], ['Slide tiles', 250], ['Colour memory', 300]];
+function win(n) {
+  if (!solved.includes(n)) {
+    solved.push(n); coins += PUZZLES[n][1]; best = Math.max(best, coins);
+    try {
+      localStorage.setItem('mait', coins); localStorage.setItem('maitBest', best);
+      localStorage.setItem('maitPuzzles', JSON.stringify(solved));
+    } catch (e) {}
+  }
+  showPuzzles('Solved! You earned ' + PUZZLES[n][1] + ' MAIT.');
+}
+function backTile(label, tap) { tile(garage, label, '', '', tap).style.cssText = 'margin-top:12px;width:100%'; }
+function showPuzzles(note) {
+  garage.replaceChildren();
+  add_(garage, 'div', 'balance', (coins - spent) + ' MAIT');
+  if (note) add_(garage, 'p', '', note);
+  const list = add_(garage, 'div', 'grid'); list.style.marginTop = '10px';
+  PUZZLES.forEach(([name, prize], n) => {
+    const done = solved.includes(n);
+    tile(list, name, done ? 'Solved' : '+' + prize + ' MAIT', '', () => play(n)).disabled = done;
+  });
+  backTile('Back', () => { garage.style.display = 'none'; showMenu(); });
+  garage.style.display = 'block';
+}
+function play(n) {
+  garage.replaceChildren();
+  add_(garage, 'div', 'balance', PUZZLES[n][0]);
+  const say = text => add_(garage, 'p', '', text);
+  const board = cols => { const g = add_(garage, 'div', 'grid'); g.style.cssText = 'margin-top:10px;grid-template-columns:repeat(' + cols + ',1fr)'; return g; };
+  const choose = (options, right) => {
+    const g = board(2);
+    options.forEach(o => tile(g, o, '', '', () => o === right ? win(n) : showPuzzles('Not quite. Try again.')));
+  };
+  if (n === 0) { say('What comes next? 2, 6, 12, 20, 30, …'); choose(['36', '40', '42', '48'], '42'); }
+  if (n === 1) { say('Move every letter back one step in the alphabet: NBJU'); choose(['MATH', 'MAIT', 'RACE', 'MINT'], 'MAIT'); }
+  if (n === 2) {
+    say('Turn every light off. A tap flips that light and its neighbours.');
+    const lit = [1, 0, 1, 1, 1, 1, 1, 1, 1], g = board(3);
+    const cells = lit.map((_, i) => tile(g, ' ', '', '', () => {
+      lit.forEach((v, k) => { if (Math.abs(k % 3 - i % 3) + Math.abs((k / 3 | 0) - (i / 3 | 0)) <= 1) lit[k] = 1 - v; });
+      paint(); if (!lit.includes(1)) win(n);
+    }));
+    const paint = () => cells.forEach((c, i) => c.style.background = lit[i] ? '#ffd23f' : '#232838');
+    paint();
+  }
+  if (n === 3) {
+    say('Put the tiles in order 1 to 8, with the gap at the bottom right. Tap a tile next to the gap.');
+    const t = [2, 0, 3, 1, 4, 6, 7, 5, 8], g = board(3);
+    const cells = t.map((_, i) => tile(g, ' ', '', '', () => {
+      const z = t.indexOf(0);
+      if (Math.abs(z % 3 - i % 3) + Math.abs((z / 3 | 0) - (i / 3 | 0)) !== 1) return;
+      t[z] = t[i]; t[i] = 0; paint(); if (t.join('') === '123456780') win(n);
+    }));
+    const paint = () => cells.forEach((c, i) => c.textContent = t[i] || '');
+    paint();
+  }
+  if (n === 4) {
+    say('Watch the six flashes, then tap the colours in the same order.');
+    const colours = ['#c8202c', '#2563c9', '#1f9d77', '#d99a00'], g = board(2);
+    const order = Array.from({ length: 6 }, () => Math.random() * 4 | 0);
+    let at_ = 0, ready = false;
+    const pads = colours.map((colour, i) => {
+      const b = tile(g, ' ', '', '', () => {
+        if (!ready) return;
+        flash(i);
+        if (i !== order[at_]) return showPuzzles('Wrong colour. Try again.');
+        if (++at_ === order.length) { ready = false; win(n); }
+      });
+      b.style.cssText = 'height:90px;opacity:.35;background:' + colour;
+      return b;
+    });
+    const flash = i => { pads[i].style.opacity = 1; setTimeout(() => pads[i].style.opacity = .35, 350); };
+    order.forEach((c, i) => setTimeout(() => flash(c), 700 + i * 650));
+    setTimeout(() => ready = true, 700 + order.length * 650);
+  }
+  backTile('Back', () => showPuzzles());
+}
 garageBtn.onclick = showGarage;
+allBonus();
+// tap the game's name seven times
+menu.addEventListener('click', e => { if (e.target.tagName === 'H1' && ++titleTaps === 7) secret('title', 200); });
+// tap the mini-map five times while racing
+const miniMap = document.getElementById('map');
+miniMap.style.pointerEvents = 'auto';
+miniMap.addEventListener('pointerdown', e => { e.stopPropagation(); if (state === 'play' && ++mapTaps === 5) secret('map', 250); });
 showMenu();
 // taps on the garage must not start the race
 for (const el of [garage, garageBtn]) el.addEventListener('pointerdown', e => e.stopPropagation());
