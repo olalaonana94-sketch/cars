@@ -83,7 +83,7 @@ const LEVEL = Math.floor(best / 1000), OPEN = Math.min(LEVEL + 1, 4);
 const STAGE = chosen >= 0 && chosen < OPEN ? chosen : OPEN - 1;
 const MAPS = ['Green Valley', 'Desert Run', 'Snow Peak', 'Deep Space'];
 function chooseMap(i) { try { localStorage.setItem('maitMap', i); } catch (e) {} location.reload(); }
-const SIZE = [3, 3.4, 3.8, 3.8][STAGE], SPACE = STAGE === 3;
+const SIZE = [3.7, 4.2, 4.7, 4.7][STAGE], SPACE = STAGE === 3;
 const theme = [
   { fog: '#c98a78', ground: [50, 125, 45], peaks: ['#56657f', '#8d7a96'], grass: ['#5f9e3a', '#77b344', '#4d8a34', '#94b84c'], leaf: '#16240c' },
   { fog: '#d9a97a', ground: [185, 140, 85], peaks: ['#96603f', '#c08a62'], grass: ['#a89a4c', '#c2a45c', '#8d8a48', '#b98d52'], leaf: '#3a2a06' },
@@ -102,9 +102,10 @@ scene.background = new THREE.Color('#8fc7ee');
 scene.fog = new THREE.Fog(theme.fog, 40, 120);
 const camera = new THREE.PerspectiveCamera(70, 1, 0.1, 900);
 camera.position.set(0, 6, 10); camera.lookAt(0, 0, -5);
-const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-renderer.shadowMap.enabled = true;
+const LOW = /Android/i.test(navigator.userAgent);   // lighter graphics on Android
+const renderer = new THREE.WebGLRenderer({ antialias: !LOW, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, LOW ? 1.1 : 2));
+renderer.shadowMap.enabled = !LOW;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 document.body.appendChild(renderer.domElement);
 scene.add(new THREE.HemisphereLight(0xffffff, 0x446633, 0.35));
@@ -156,7 +157,7 @@ const TRACKS = [
   [[0,0],[0,-65],[25,-95],[62,-90],[80,-60],[55,-30],[78,0],[70,35],[35,48],[8,35]]
 ];
 const curve = new THREE.CatmullRomCurve3(TRACKS[STAGE].map(([x, z]) => new THREE.Vector3(x * SIZE, 0, z * SIZE)), true);
-const L = curve.getLength(), LAPS = 2, rep = Math.round(L / 4.5);
+const L = curve.getLength(), LAPS = 3, rep = Math.round(L / 4.5);
 const at = d => { const u = ((d / L) % 1 + 1) % 1; return [curve.getPointAt(u), curve.getTangentAt(u)]; };
 const side = (d, lat) => { const [p, t] = at(d); return new THREE.Vector3(p.x - t.z * lat, 0, p.z + t.x * lat); };
 
@@ -166,7 +167,7 @@ ground.map = grass;
 
 const verts = [], uvs = [], idx = [], N = 1200;
 for (let i = 0; i <= N; i++) {
-  for (const [lat, u] of [[-6, 0], [6, 1]]) {
+  for (const [lat, u] of [[-8, 0], [8, 1]]) {
     const p = side(L * i / N, lat);
     verts.push(p.x, -p.z, 0); uvs.push(u, i / N);
   }
@@ -244,7 +245,7 @@ const mirror = new THREE.Reflector(ribbon, {
 mirror.material.uniforms.mask.value = wet; mirror.material.uniforms.rep.value = rep;
 mirror.material.transparent = true; mirror.material.depthWrite = false;
 mirror.rotation.x = -Math.PI / 2; mirror.position.y = 0.01;
-scene.add(mirror);
+if (!LOW) scene.add(mirror);   // the reflection draws everything twice
 
 // Ambient occlusion: soft contact shading under cars and trees
 const ac = document.createElement('canvas'); ac.width = ac.height = 64;
@@ -359,14 +360,14 @@ const kerbs = new THREE.InstancedMesh(new THREE.BoxGeometry(0.4, 0.15, L / 250),
 const dummy = new THREE.Object3D();
 for (let i = 0; i < 500; i++) {
   const d = L * Math.floor(i / 2) / 250, [, t] = at(d);
-  dummy.position.copy(side(d, i % 2 ? 6.2 : -6.2)).setY(0.05);
+  dummy.position.copy(side(d, i % 2 ? 8.2 : -8.2)).setY(0.05);
   dummy.rotation.y = Math.atan2(t.x, t.z); dummy.updateMatrix();
   kerbs.setMatrixAt(i, dummy.matrix);
   kerbs.setColorAt(i, new THREE.Color(Math.floor(i / 2) % 2 ? '#e03c31' : '#ffffff'));
 }
 scene.add(kerbs);
 const samples = curve.getSpacedPoints(400);
-const clear = p => samples.every(q => q.distanceTo(p) > 9);
+const clear = p => samples.every(q => q.distanceTo(p) > 11);
 // Trees: rough clumps of leaves on tapered trunks, drawn in batches
 const clump = new THREE.IcosahedronGeometry(1, 3), cp = clump.attributes.position;
 for (let i = 0; i < cp.count; i++) {
@@ -401,7 +402,7 @@ const leafMat = new THREE.MeshStandardMaterial({ map: leafTex, alphaTest: 0.5, s
 leafMat.onBeforeCompile = leafGlow;
 const spots = [];
 for (let d = 0; d < L; d += 9) for (const k of [-1, 1]) {
-  const p = side(d, k * (11.5 + Math.random() * 7));
+  const p = side(d, k * (13.5 + Math.random() * 7));
   if (!SPACE && clear(p) && !(k > 0 && (d < 30 || d > L - 20))) spots.push(p);
 }
 const batch = (geo, mat, n) => {
@@ -432,12 +433,13 @@ spots.forEach((p, i) => {
 
 // Grass tufts, flowers, bushes and rocks
 function scatter(count, geo, color, lift, min, max, colors, shadow) {
+  if (LOW) count = Math.round(count / 4);
   const m = batch(geo, new THREE.MeshStandardMaterial({ color, roughness: 0.95, flatShading: true }), count);
   m.castShadow = shadow;
   for (let i = 0; i < count; i++) {
     let p;
     do { p = side(Math.random() * L, (Math.random() < 0.5 ? -1 : 1) * (6.8 + Math.random() ** 1.5 * 24)); }
-    while (samples.some(q => q.distanceTo(p) < 6.7));
+    while (samples.some(q => q.distanceTo(p) < 8.7));
     const size = min + Math.random() * (max - min);
     obj.position.set(p.x, lift * size, p.z); obj.scale.setScalar(size);
     obj.rotation.set(0, Math.random() * 6, 0); obj.updateMatrix(); m.setMatrixAt(i, obj.matrix);
@@ -451,7 +453,7 @@ if (!SPACE) scatter(160, clump, '#ffffff', 0.6, 0.35, 0.8, ['#3f7a30', '#598f36'
 scatter(90, new THREE.DodecahedronGeometry(0.6), '#8b8f96', 0.25, 0.3, 1.1, null, true);
 
 // Guard rails on both edges
-for (const k of [-9.5, 9.5]) {
+for (const k of [-11.5, 11.5]) {
   const points = [];
   for (let i = 0; i < 500; i++) points.push(side(L * i / 500, k).setY(0.6));
   add(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points, true), 800, 0.1, 6, true), '#b9c0c9', 0, 0, 0, scene, 0.3);
@@ -461,7 +463,7 @@ for (const k of [-9.5, 9.5]) {
 
 // Grandstand with a crowd beside the start line
 const stand = new THREE.Group(), [, st] = at(5);
-stand.position.copy(side(5, 13)); stand.rotation.y = Math.atan2(-st.x, -st.z); scene.add(stand);
+stand.position.copy(side(5, 15)); stand.rotation.y = Math.atan2(-st.x, -st.z); scene.add(stand);
 const crowd = batch(new THREE.SphereGeometry(0.2, 8, 6), new THREE.MeshStandardMaterial(), 120);
 stand.add(crowd);
 for (let row = 0; row < 4; row++) {
@@ -488,14 +490,14 @@ for (const z of [-7, 7]) box(0.15, 4.4, 0.15, '#444a55', 3.8, 2.2, z, stand);
 });
 for (let d = 15; d < L; d += 40) {
   const lamp = new THREE.Group(), [, t] = at(d);
-  lamp.position.copy(side(d, -6.9)); lamp.rotation.y = Math.atan2(-t.x, -t.z);
+  lamp.position.copy(side(d, -8.9)); lamp.rotation.y = Math.atan2(-t.x, -t.z);
   box(0.15, 5, 0.15, '#333844', 0, 2.5, 0, lamp);
   box(1.4, 0.15, 0.3, '#333844', 0.7, 5, 0, lamp);
   beam(0.2, 2.2, 5, '#ffd28a', 0.07, lamp).position.set(1.3, 2.5, 0);
   scene.add(lamp);
 }
-for (let i = 0; i < 24; i++) for (let j = 0; j < 2; j++) {
-  const p = side(j * 0.5, -5.75 + i * 0.5);
+for (let i = 0; i < 32; i++) for (let j = 0; j < 2; j++) {
+  const p = side(j * 0.5, -7.75 + i * 0.5);
   box(0.5, 0.02, 0.5, (i + j) % 2 ? '#111111' : '#ffffff', p.x, 0.03, p.z).rotation.y = Math.atan2(at(0)[1].x, at(0)[1].z);
 }
 
@@ -536,13 +538,35 @@ function addProps(file, places, width) {
     }
   }, undefined, () => {});
 }
+const planes = [];
+{
+  const area = new THREE.Box3().setFromPoints(samples), mid = area.getCenter(new THREE.Vector3());
+  const reach = area.getSize(new THREE.Vector3()).length() * 0.3;
+  [['plane1.glb', -Math.PI / 2, 14, reach, 34, 0.09], ['plane2.glb', 0, 20, reach * 1.5, 46, -0.06]].forEach(([file, turn, width, radius, height, rate], i) => {
+    new THREE.GLTFLoader().load(file, gltf => {
+      const m = gltf.scene, box3 = new THREE.Box3().setFromObject(m), size = box3.getSize(new THREE.Vector3()), c = box3.getCenter(new THREE.Vector3());
+      const scale = width / Math.max(size.x, size.z);
+      m.position.sub(c);
+      const inner = new THREE.Group(); inner.add(m); inner.scale.setScalar(scale); inner.rotation.y = turn;
+      const plane = new THREE.Group(); plane.add(inner); scene.add(plane);
+      planes.push({ plane, mid, radius, height, rate, angle: i * 3 });
+    }, undefined, () => {});
+  });
+}
+function flyPlanes(dt) {
+  for (const p of planes) {
+    p.angle += p.rate * dt * 2;
+    p.plane.position.set(p.mid.x + Math.cos(p.angle) * p.radius, p.height, p.mid.z + Math.sin(p.angle) * p.radius);
+    p.plane.rotation.y = Math.atan2(-Math.sin(p.angle) * p.rate, Math.cos(p.angle) * p.rate);
+  }
+}
 if (STAGE === 1) addProps('silo.glb', [[0.05, -1], [0.2, 1], [0.38, -1], [0.55, 1], [0.72, -1], [0.88, 1]], 11);
 if (STAGE === 2) {
   addProps('snowcastle.glb', [[0.1, -1], [0.6, -1]], 45);
   addProps('xmas.glb', [[0.04, 1], [0.25, -1], [0.42, 1], [0.7, 1], [0.86, -1]], 12);
 }
 if (STAGE === 0) [0.08, 0.3, 0.52, 0.74, 0.92].forEach((f, i) => {
-  const p = side(f * L, i % 2 ? 22 : -22);
+  const p = side(f * L, i % 2 ? 25 : -25);
   addIsland('mushroom.glb', p.x, 11 + i % 3 * 3, p.z, 9);
 });
 if (SPACE) {   // planets and drifting asteroids
@@ -672,6 +696,7 @@ function allBonus() {   // the big bonus, once all five are solved
   if (['title', 'map', 'dance', 'turbo', 'nobrake'].every(k => found.includes(k))) setTimeout(() => secret('all', 15000), 3100);
 }
 function reset() {
+  if (typeof warning !== 'undefined') { off = null; warning.textContent = ''; }
   swings = []; lastLock = 0; usedBrake = false; pads = new Set(); mapTaps = 0;
   me = { d: -6, lat: -2, turn: 0 }; speed = 0; time = 0; boost = 0; turbos.forEach(t => t.wait = 0);
   others = rivals.map((m, i) => ({ d: -1 + i * 3, lat: i % 2 ? -2 : 2, v: difficulty.speed + i * 1.5 }));
@@ -785,6 +810,46 @@ function press() {
   }
 }
 const rank = () => 1 + others.filter(c => c.d > me.d).length;
+// Secret ramp: a dark wedge on the right edge, a little past halfway round the lap
+const RAMP = L * 0.57;
+{
+  const wedge = new THREE.ExtrudeGeometry(new THREE.Shape([[-3, 0], [3, 0], [3, 1.1]].map(p => new THREE.Vector2(...p))), { depth: 2.4, bevelEnabled: false });
+  wedge.translate(0, 0, -1.2); wedge.rotateY(Math.PI / 2);   // rises toward -z, the driving direction
+  const ramp = new THREE.Mesh(wedge, new THREE.MeshStandardMaterial({ color: '#4a4d55', roughness: 0.8 }));
+  const t = at(RAMP)[1];
+  ramp.position.copy(side(RAMP, 6.6)); ramp.rotation.y = Math.atan2(-t.x, -t.z); ramp.castShadow = true; scene.add(ramp);
+}
+let off = null;   // set while the car is outside the map
+const warning = document.createElement('p');
+warning.style.cssText = 'position:fixed;left:10%;right:10%;top:22%;margin:0;text-align:center;color:#fff;font-size:24px;font-weight:800;text-shadow:0 2px 6px #000;pointer-events:none';
+document.body.appendChild(warning);
+function offMap(dt, steer, brake) {
+  off.t += dt;
+  off.h -= steer * 1.5 * dt;
+  speed = brake ? Math.max(8, speed - 30 * dt) : Math.min(34, speed + 10 * dt);
+  off.vy -= 18 * dt; off.y = Math.max(0, off.y + off.vy * dt);
+  const p = player.position;
+  p.x -= Math.sin(off.h) * speed * dt; p.z -= Math.cos(off.h) * speed * dt; p.y = off.y;
+  player.rotation.set(off.y ? off.vy * 0.02 : 0, off.h, 0, 'YXZ');
+  others.forEach((c, i) => { c.d += c.v * dt; place(rivals[i], c); });
+  warning.textContent = 'Off the map! Get back: ' + Math.ceil(15 - off.t);
+  if (off.y === 0 && off.t > 1.5) for (let i = -40; i <= 40; i++) {   // landed back on the road?
+    const d = me.d + i * 2;
+    if (side(d, 0).distanceTo(p) < 5) {
+      const q = side(d, 0), r = side(d, 1);
+      me.d = d; me.lat = (p.x - q.x) * (r.x - q.x) + (p.z - q.z) * (r.z - q.z); me.turn = 0;
+      off = null; warning.textContent = ''; return;
+    }
+  }
+  if (off.t >= 15) {
+    off = null; warning.textContent = '';
+    state = 'over'; garageBtn.hidden = false; overAt = performance.now();
+    const lost = Math.max(0, Math.min(200, coins - spent));
+    coins -= lost;
+    try { localStorage.setItem('mait', coins); } catch (e) {}
+    showMenu('Lost off the map! You lost the race and ' + lost + ' MAIT.');
+  }
+}
 function update(dt) {
   time += dt;
   if (!grip && wheelAngle) turnWheel(Math.abs(wheelAngle) < 1 ? 0 : wheelAngle * Math.max(0, 1 - dt * 9));  // spring back
@@ -797,8 +862,9 @@ function update(dt) {
     lastLock = lock; swings.push(time);
     if (swings.length >= 6 && time - swings[swings.length - 6] < 4) secret('dance', 200);
   }
+  if (off) return offMap(dt, steer, brake);
   updateTurbos(dt);
-  const top = boost > 0 ? 52 : Math.abs(me.lat) > 6 ? 14 : 34;
+  const top = boost > 0 ? 52 : Math.abs(me.lat) > 8 ? 14 : 34;
   speed = brake ? Math.max(8, speed - 30 * dt) : speed < top ? Math.min(top, speed + 10 * dt) : Math.max(top, speed - 30 * dt);
   const [, a] = at(me.d), [, b] = at(me.d + 3);
   const bend = Math.atan2(a.z * b.x - a.x * b.z, a.x * b.x + a.z * b.z) / 3;
@@ -806,8 +872,12 @@ function update(dt) {
   // the car has to point before it moves; less steering angle is possible at speed
   const maxAngle = 0.42 - Math.min(speed, 34) * 0.0052;
   me.turn += (steer * maxAngle - me.turn) * Math.min(1, dt * (steer ? 8 : 10));
-  me.lat = THREE.MathUtils.clamp(me.lat + (speed * Math.sin(me.turn) + bend * speed * speed * 0.02) * dt, -8.7, 8.7);
+  me.lat = THREE.MathUtils.clamp(me.lat + (speed * Math.sin(me.turn) + bend * speed * speed * 0.02) * dt, -10.7, 10.7);
   place(player, me, -me.turn);
+  if (speed > 15 && me.lat > 5 && Math.abs((me.d % L + L) % L - RAMP) < 3) {   // launched!
+    const t = at(me.d)[1];
+    off = { t: 0, h: Math.atan2(-t.x, -t.z) - 0.7, y: 0.5, vy: 11 };
+  }
   player.rotation.order = 'YXZ';
   const lean = (me.turn - bend * 0.8) * speed / 34;
   player.rotation.z = THREE.MathUtils.clamp(lean * 0.3, -0.09, 0.09);
@@ -876,15 +946,15 @@ function loop(now) {
   turbos.forEach(t => t.gem.rotation.y += dt * 4);
   const fov = state === 'play' && boost > 0 ? 82 : 70;   // wider view during turbo
   camera.fov += (fov - camera.fov) * Math.min(1, dt * 6); camera.updateProjectionMatrix();
-  particles(dt); drawMap();
-  const [, t] = at(me.d);
+  flyPlanes(dt); particles(dt); drawMap();
+  const t = off ? new THREE.Vector3(-Math.sin(off.h), 0, -Math.cos(off.h)) : at(me.d)[1];
   camera.position.copy(player.position).addScaledVector(t, -8.5).setY(4.6);
   camera.lookAt(player.position.x + t.x * 6, 0, player.position.z + t.z * 6);
   camera.rotateZ(THREE.MathUtils.clamp(me.turn * speed * 0.004, -0.03, 0.03));
   sun.position.set(player.position.x - 10, 12, player.position.z - 4); sun.target.position.copy(player.position);
   hud.textContent = 'Lap ' + Math.min(LAPS, Math.max(1, Math.floor(me.d / L) + 1)) + '/' + LAPS + '   P' + rank() + '   ' + Math.round(speed * 5) + ' km/h   ' + (coins - spent) + ' MAIT' + (boost > 0 ? '\nTURBO!' : '');
   blur.uniforms.amount.value = state === 'play' ? speed * 0.0007 : 0;
-  composer.render();
+  if (LOW) renderer.render(scene, camera); else composer.render();   // no motion blur on Android
   requestAnimationFrame(loop);
 }
 function resize() {
